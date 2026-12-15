@@ -273,6 +273,63 @@ def ensure_settings_seeded(ws):
         ws.append_rows(missing, value_input_option="USER_ENTERED")
 
 
+def _rows_to_aligned_df(all_values: list, target_cols: list) -> pd.DataFrame:
+    if not all_values:
+        return pd.DataFrame(columns=target_cols)
+
+    raw_headers = [str(h or "").strip() for h in all_values[0]]
+    body_rows = all_values[1:]
+    if not body_rows:
+        return pd.DataFrame(columns=target_cols)
+
+    # تطبيع أسماء الأعمدة الشائعة في حال وجود اختلاف طفيف في التسمية
+    alias_map = {
+        "invoiceno": "invoice_no",
+        "invoice_number": "invoice_no",
+        "customerid": "customer_id",
+        "customername": "customer_name",
+        "customerphone": "customer_phone",
+        "courierid": "courier_id",
+        "couriername": "courier_name",
+        "createddate": "created_date",
+        "date": "created_date",
+        "deliverydate": "delivery_date",
+        "orderstatus": "status",
+        "paymenttype": "payment_type",
+        "customerdelivery": "customer_delivery",
+        "deliveryfee": "customer_delivery",
+        "courierfee": "courier_fee",
+        "courierwage": "courier_fee",
+        "itemsjson": "items_json",
+        "items": "items_json",
+        "minstock": "min_stock",
+        "ratetype": "rate_type",
+        "rateval": "rate_val",
+        "defaultclientfee": "default_client_fee",
+        "partyid": "party_id",
+        "partyname": "party_name",
+        "courierid_ref": "courier_id",
+    }
+
+    normalized_headers = []
+    for h in raw_headers:
+        key = h.lower().replace(" ", "_")
+        normalized_headers.append(alias_map.get(key, key))
+
+    aligned_records = []
+    for r in body_rows:
+        if not any(str(cell or "").strip() for cell in r):
+            continue
+        row_dict = {col: "" for col in target_cols}
+        for idx_c, h_norm in enumerate(normalized_headers):
+            val = r[idx_c] if idx_c < len(r) else ""
+            if h_norm in row_dict and (row_dict[h_norm] == "" or str(val).strip() != ""):
+                row_dict[h_norm] = val
+        aligned_records.append(row_dict)
+
+    return pd.DataFrame(aligned_records, columns=target_cols)
+
+
 def load_all_data() -> dict:
     sh = open_spreadsheet()
     data = {}
@@ -283,18 +340,23 @@ def load_all_data() -> dict:
             ws = sh.add_worksheet(title=tab, rows=500, cols=max(10, len(cols) + 2))
             ws.append_row(cols, value_input_option="USER_ENTERED")
 
-        headers = ws.row_values(1)
-        if headers != cols:
-            end_col = gspread.utils.rowcol_to_a1(1, len(cols)).replace("1", "")
-            ws.update(f"A1:{end_col}1", [cols])
-
         if tab == "users":
             ensure_users_seeded(ws)
         elif tab == "settings":
             ensure_settings_seeded(ws)
 
-        records = ws.get_all_records(expected_headers=cols)
-        df = pd.DataFrame(records, columns=cols)
+        all_values = ws.get_all_values()
+        raw_headers = [str(h or "").strip() for h in all_values[0]] if all_values else []
+        df = _rows_to_aligned_df(all_values, cols)
+
+        # إذا كانت الأعمدة الموجودة في الشيت مختلفة أو ناقصة، نعيد محاذاة البيانات أولاً قبل ضبط الصف الأول
+        if raw_headers != cols:
+            end_col = gspread.utils.rowcol_to_a1(1, len(cols)).replace("1", "")
+            clean_df = df.reindex(columns=cols).fillna("")
+            out_rows = [cols] + clean_df.astype(str).values.tolist()
+            ws.clear()
+            ws.update(f"A1:{end_col}{len(out_rows)}", out_rows, value_input_option="USER_ENTERED")
+
         data[tab] = df
     return data
 
