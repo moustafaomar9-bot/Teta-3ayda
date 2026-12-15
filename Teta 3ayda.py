@@ -7,19 +7,113 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 st.set_page_config(
-    page_title="نظام إدارة مبيعات وتوزيع المخللات",
+    page_title="نظام إدارة توزيع ومبيعات المخللات",
     page_icon="🥒",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-# دعم الاتجاه من اليمين لليسار وتحسين شكل الجداول والأزرار
+# دعم الاتجاه من اليمين لليسار وتحسين شكل الجداول والبطاقات والطباعة
 st.markdown(
     """
     <style>
-        .stApp { direction: rtl; text-align: right; }
-        div[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
-        table { direction: rtl; text-align: right; }
-        th, td { text-align: right !important; }
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
+
+        html, body, .stApp {
+            direction: rtl;
+            text-align: right;
+            font-family: 'Cairo', sans-serif;
+            background-color: #f6f8f5;
+            color: #1f2937;
+        }
+
+        [data-testid="stSidebar"] {
+            background-color: #293722 !important;
+            color: #ffffff !important;
+        }
+        [data-testid="stSidebar"] * {
+            color: #f4f7f2;
+        }
+        [data-testid="stSidebar"] .stButton button {
+            background-color: #3a512f !important;
+            color: #ffffff !important;
+            border: 1px solid #49663a !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+        }
+        [data-testid="stSidebar"] .stButton button:hover {
+            background-color: #49663a !important;
+            border-color: #e2b056 !important;
+        }
+
+        div[data-testid="stMetricValue"] {
+            font-variant-numeric: tabular-nums;
+            font-weight: 800;
+        }
+        table {
+            direction: rtl;
+            text-align: right;
+        }
+        th, td {
+            text-align: right !important;
+        }
+
+        .brand-header {
+            background: linear-gradient(135deg, #293722 0%, #3a512f 65%, #49663a 100%);
+            color: #ffffff;
+            padding: 18px 22px;
+            border-radius: 18px;
+            border-right: 6px solid #e2b056;
+            margin-bottom: 16px;
+            box-shadow: 0 4px 14px rgba(41, 55, 34, 0.14);
+        }
+        .brand-header h1 {
+            margin: 0;
+            font-size: 22px;
+            font-weight: 800;
+            color: #ffffff;
+        }
+        .brand-header p {
+            margin: 4px 0 0 0;
+            font-size: 13px;
+            color: #e5ece0;
+        }
+
+        .finance-banner {
+            background: linear-gradient(90deg, #293722 0%, #3a512f 100%);
+            color: #ffffff;
+            padding: 16px 20px;
+            border-radius: 16px;
+            margin: 12px 0 18px 0;
+            border: 1px solid #49663a;
+        }
+
+        .printable-sheet {
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 14px;
+            padding: 20px;
+            color: #111827;
+        }
+
+        @media print {
+            [data-testid="stSidebar"],
+            header[data-testid="stHeader"],
+            .stButton,
+            .stDownloadButton,
+            .no-print {
+                display: none !important;
+            }
+            .main .block-container {
+                padding: 0 !important;
+                max-width: 100% !important;
+            }
+            .printable-sheet {
+                border: none !important;
+                box-shadow: none !important;
+                padding: 8px !important;
+            }
+        }
     </style>
     """,
     unsafe_allow_html=True,
@@ -27,10 +121,11 @@ st.markdown(
 
 SHEETS_SCHEMA = {
     "items": ["id", "name", "unit", "cost", "price", "stock", "min_stock"],
-    "couriers": ["id", "name", "phone", "active"],
+    "couriers": ["id", "name", "phone", "active", "rate_type", "rate_val", "default_client_fee"],
     "invoices": [
         "id",
         "invoice_no",
+        "customer_id",
         "customer_name",
         "customer_phone",
         "courier_id",
@@ -38,6 +133,7 @@ SHEETS_SCHEMA = {
         "created_date",
         "delivery_date",
         "status",
+        "payment_type",
         "discount",
         "customer_delivery",
         "courier_fee",
@@ -59,6 +155,13 @@ SHEETS_SCHEMA = {
     "settings": ["key", "value"],
 }
 
+DEFAULT_SETTINGS = {
+    "project_name": "البركة للمخللات",
+    "project_phone": "01098765432",
+    "project_address": "القاهرة - مدينة نصر - مخزن التوزيع",
+    "partner_name": "الحاج سيد (شريك البضاعة)",
+}
+
 ROLE_LABELS = {
     "admin": "الإدارة (صلاحية كاملة)",
     "partner": "الشريك (بضاعة المخزن ومستحقاته)",
@@ -67,14 +170,32 @@ ROLE_LABELS = {
 }
 
 
+def safe_float(val, default: float = 0.0) -> float:
+    if val is None or val == "":
+        return default
+    try:
+        if isinstance(val, (int, float)):
+            return float(val)
+        cleaned = str(val).replace(",", "").replace("ج.م", "").strip()
+        if not cleaned:
+            return default
+        return float(cleaned)
+    except Exception:
+        return default
+
+
 def fmt_num(val) -> str:
     try:
-        n = float(val or 0)
-        if n.is_integer():
-            return f"{int(n):,}"
+        n = safe_float(val, 0.0)
+        if float(n).is_integer():
+            return f"{int(round(n)):,}"
         return f"{n:,.2f}"
     except Exception:
         return "0"
+
+
+def fmt_money(val) -> str:
+    return f"{fmt_num(val)} ج.م"
 
 
 def fmt_date(val: str) -> str:
@@ -89,12 +210,29 @@ def fmt_date(val: str) -> str:
     return s
 
 
+def normalize_order_status(raw_status) -> str:
+    s = str(raw_status or "").strip().lower()
+    if s in ("under_prep", "preparing", "prep", "تحت التحضير", "تحت التجهيز"):
+        return "under_prep"
+    return "delivered"
+
+
+def normalize_payment_type(raw_pay) -> str:
+    s = str(raw_pay or "").strip().lower()
+    if s in ("credit", "deferred", "آجل", "اجل", "ذمم"):
+        return "credit"
+    return "cash"
+
+
 @st.cache_resource
 def get_gspread_client():
     if "gcp_service_account" not in st.secrets:
         return None
+    sa_dict = dict(st.secrets["gcp_service_account"])
+    if "private_key" in sa_dict and isinstance(sa_dict["private_key"], str):
+        sa_dict["private_key"] = sa_dict["private_key"].replace("\\n", "\n")
     creds = Credentials.from_service_account_info(
-        dict(st.secrets["gcp_service_account"]),
+        sa_dict,
         scopes=[
             "https://www.googleapis.com/auth/spreadsheets",
             "https://www.googleapis.com/auth/drive",
@@ -105,7 +243,7 @@ def get_gspread_client():
 
 def open_spreadsheet():
     client = get_gspread_client()
-    sheet_id = st.secrets.get("sheet_id", "")
+    sheet_id = str(st.secrets.get("sheet_id", "") or "").strip()
     if not client or not sheet_id:
         st.error("يرجى ضبط `sheet_id` و `[gcp_service_account]` داخل إعدادات Secrets في Streamlit Cloud.")
         st.stop()
@@ -123,6 +261,18 @@ def ensure_users_seeded(ws):
         ws.append_rows(default_users, value_input_option="USER_ENTERED")
 
 
+def ensure_settings_seeded(ws):
+    rows = ws.get_all_records()
+    existing_keys = {str(r.get("key", "")).strip() for r in rows if r.get("key")}
+    missing = [
+        [k, v]
+        for k, v in DEFAULT_SETTINGS.items()
+        if k not in existing_keys
+    ]
+    if missing:
+        ws.append_rows(missing, value_input_option="USER_ENTERED")
+
+
 def load_all_data() -> dict:
     sh = open_spreadsheet()
     data = {}
@@ -135,10 +285,13 @@ def load_all_data() -> dict:
 
         headers = ws.row_values(1)
         if headers != cols:
-            ws.update("1:1", [cols])
+            end_col = gspread.utils.rowcol_to_a1(1, len(cols)).replace("1", "")
+            ws.update(f"A1:{end_col}1", [cols])
 
         if tab == "users":
             ensure_users_seeded(ws)
+        elif tab == "settings":
+            ensure_settings_seeded(ws)
 
         records = ws.get_all_records(expected_headers=cols)
         df = pd.DataFrame(records, columns=cols)
@@ -162,38 +315,105 @@ def cached_load_data() -> dict:
     return load_all_data()
 
 
-def parse_invoice_items(items_json_str: str) -> list:
-    if not items_json_str:
+def get_settings_map(settings_df: pd.DataFrame) -> dict:
+    cfg = dict(DEFAULT_SETTINGS)
+    if settings_df is not None and not settings_df.empty:
+        for _, r in settings_df.iterrows():
+            k = str(r.get("key", "")).strip()
+            if k:
+                cfg[k] = str(r.get("value", "") or "")
+    return cfg
+
+
+def save_settings_map(cfg: dict):
+    rows = [{"key": k, "value": str(v or "")} for k, v in cfg.items()]
+    save_table("settings", pd.DataFrame(rows, columns=SHEETS_SCHEMA["settings"]))
+
+
+def parse_invoice_items(items_json_str) -> list:
+    if items_json_str is None or items_json_str == "":
         return []
-    try:
-        parsed = json.loads(items_json_str)
-        return parsed if isinstance(parsed, list) else []
-    except Exception:
-        return []
+    if isinstance(items_json_str, list):
+        raw_list = items_json_str
+    else:
+        try:
+            parsed = json.loads(str(items_json_str))
+            if isinstance(parsed, dict):
+                raw_list = parsed.get("items") or parsed.get("lines") or []
+            elif isinstance(parsed, list):
+                raw_list = parsed
+            else:
+                raw_list = []
+        except Exception:
+            raw_list = []
+
+    normalized = []
+    for line in raw_list:
+        if not isinstance(line, dict):
+            continue
+        name = (
+            line.get("name")
+            or line.get("item_name")
+            or line.get("product_name")
+            or line.get("title")
+            or "صنف"
+        )
+        unit = line.get("unit") or line.get("package") or line.get("uom") or "وحدة"
+        qty = safe_float(
+            line.get("qty") if line.get("qty") is not None else line.get("quantity", 0),
+            0.0,
+        )
+        price = safe_float(
+            line.get("price")
+            if line.get("price") is not None
+            else (line.get("sellPrice") if line.get("sellPrice") is not None else line.get("unit_price", 0)),
+            0.0,
+        )
+        cost = safe_float(
+            line.get("cost")
+            if line.get("cost") is not None
+            else (line.get("unitPrice") if line.get("unitPrice") is not None else line.get("costPrice", 0)),
+            0.0,
+        )
+        item_id = str(line.get("item_id") or line.get("productId") or line.get("id") or name)
+        normalized.append({
+            "item_id": item_id,
+            "name": str(name),
+            "unit": str(unit),
+            "qty": qty,
+            "price": price,
+            "cost": cost,
+        })
+    return normalized
 
 
 def compute_invoice_metrics(inv_row: pd.Series, items_df: pd.DataFrame) -> dict:
     cost_map = {}
-    if not items_df.empty:
+    if items_df is not None and not items_df.empty:
         for _, r in items_df.iterrows():
-            cost_map[str(r.get("id", ""))] = float(r.get("cost") or 0)
-            cost_map[str(r.get("name", ""))] = float(r.get("cost") or 0)
+            cost_val = safe_float(r.get("cost") or r.get("price") or 0, 0.0)
+            cost_map[str(r.get("id", ""))] = cost_val
+            cost_map[str(r.get("name", ""))] = cost_val
 
     lines = parse_invoice_items(inv_row.get("items_json", "[]"))
     goods_subtotal = 0.0
     goods_cost = 0.0
 
     for line in lines:
-        qty = float(line.get("qty") or 0)
-        price = float(line.get("price") or 0)
-        line_cost = float(line.get("cost") if line.get("cost") is not None else cost_map.get(str(line.get("item_id", line.get("name", ""))), 0))
+        qty = safe_float(line.get("qty") or 0, 0.0)
+        price = safe_float(line.get("price") or 0, 0.0)
+        line_cost = safe_float(
+            line.get("cost") if line.get("cost") else cost_map.get(str(line.get("item_id", line.get("name", ""))), 0),
+            0.0,
+        )
         goods_subtotal += qty * price
         goods_cost += qty * line_cost
 
-    discount = float(inv_row.get("discount") or 0)
+    discount = max(0.0, safe_float(inv_row.get("discount") or 0, 0.0))
+    discount = min(goods_subtotal, discount) if goods_subtotal > 0 else discount
     net_goods_for_partner = max(0.0, goods_subtotal - discount)
-    cust_delivery = float(inv_row.get("customer_delivery") or 0)
-    courier_fee = float(inv_row.get("courier_fee") or 0)
+    cust_delivery = max(0.0, safe_float(inv_row.get("customer_delivery") or 0, 0.0))
+    courier_fee = max(0.0, safe_float(inv_row.get("courier_fee") or 0, 0.0))
     delivery_profit = cust_delivery - courier_fee
     customer_total = net_goods_for_partner + cust_delivery
     courier_collect = customer_total
@@ -213,8 +433,16 @@ def compute_invoice_metrics(inv_row: pd.Series, items_df: pd.DataFrame) -> dict:
     }
 
 
-def login_screen(users_df: pd.DataFrame):
-    st.markdown("## 🥒 تسجيل الدخول — نظام إدارة المخللات")
+def login_screen(users_df: pd.DataFrame, cfg: dict):
+    st.markdown(
+        f"""
+        <div class="brand-header">
+            <h1>🥒 {cfg.get("project_name", "البركة للمخللات")}</h1>
+            <p>نظام إدارة التوزيع والمبيعات والشراكة — تسجيل الدخول إلى النظام</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.caption("أدخل بيانات حسابك للوصول إلى الشاشات والصلاحيات الخاصة بقسمك فقط.")
 
     with st.form("login_form"):
@@ -243,105 +471,337 @@ def login_screen(users_df: pd.DataFrame):
             st.error("اسم المستخدم أو كلمة المرور غير صحيحة.")
 
 
-def import_legacy_json(legacy_obj: dict, data: dict) -> dict:
-    # استيراد آمن لملف JSON من النسخة السابقة مع الحفاظ على البيانات الحالية
+def build_export_json_payload(data: dict) -> str:
+    cfg = get_settings_map(data.get("settings", pd.DataFrame()))
+    products_list = []
+    for _, r in data.get("items", pd.DataFrame()).iterrows():
+        products_list.append({
+            "id": str(r.get("id", "")),
+            "name": str(r.get("name", "")),
+            "unit": str(r.get("unit", "جردل")),
+            "costPrice": safe_float(r.get("cost"), 0.0),
+            "sellPrice": safe_float(r.get("price"), 0.0),
+            "stock": safe_float(r.get("stock"), 0.0),
+            "minStock": safe_float(r.get("min_stock"), 5.0),
+        })
+
+    couriers_list = []
+    for _, r in data.get("couriers", pd.DataFrame()).iterrows():
+        couriers_list.append({
+            "id": str(r.get("id", "")),
+            "name": str(r.get("name", "")),
+            "phone": str(r.get("phone", "")),
+            "active": str(r.get("active", "yes")),
+            "rateType": str(r.get("rate_type", "fixed")),
+            "rateVal": safe_float(r.get("rate_val"), 25.0),
+            "defaultClientFee": safe_float(r.get("default_client_fee"), 45.0),
+        })
+
+    invoices_list = []
+    for _, r in data.get("invoices", pd.DataFrame()).iterrows():
+        m = compute_invoice_metrics(r, data.get("items", pd.DataFrame()))
+        invoices_list.append({
+            "id": str(r.get("id", "")),
+            "invoiceNo": str(r.get("invoice_no", "")),
+            "customerId": str(r.get("customer_id", "")),
+            "customerName": str(r.get("customer_name", "")),
+            "customerPhone": str(r.get("customer_phone", "")),
+            "courierId": str(r.get("courier_id", "")),
+            "courierName": str(r.get("courier_name", "")),
+            "date": str(r.get("created_date", "")),
+            "deliveryDate": str(r.get("delivery_date", "")),
+            "orderStatus": normalize_order_status(r.get("status")),
+            "paymentType": normalize_payment_type(r.get("payment_type")),
+            "discount": m["discount"],
+            "deliveryFee": m["cust_delivery"],
+            "courierWage": m["courier_fee"],
+            "deliveryProfit": m["delivery_profit"],
+            "netGoodsTotal": m["net_goods_for_partner"],
+            "grandTotal": m["customer_total"],
+            "items": parse_invoice_items(r.get("items_json", "[]")),
+            "notes": str(r.get("notes", "")),
+        })
+
+    courier_settles = []
+    partner_settles = []
+    for _, r in data.get("settlements", pd.DataFrame()).iterrows():
+        rec = {
+            "id": str(r.get("id", "")),
+            "type": str(r.get("type", "courier")),
+            "partyId": str(r.get("party_id", "")),
+            "partyName": str(r.get("party_name", "")),
+            "amount": safe_float(r.get("amount"), 0.0),
+            "date": str(r.get("date", "")),
+            "method": str(r.get("method", "نقدي (كاش)")),
+            "status": str(r.get("status", "completed")),
+            "notes": str(r.get("notes", "")),
+        }
+        if rec["type"] == "partner":
+            partner_settles.append(rec)
+        else:
+            courier_settles.append({**rec, "courierId": rec["partyId"]})
+
+    payload = {
+        "settings": {
+            "projectName": cfg.get("project_name", "البركة للمخللات"),
+            "projectPhone": cfg.get("project_phone", ""),
+            "projectAddress": cfg.get("project_address", ""),
+            "partnerName": cfg.get("partner_name", "الشريك"),
+        },
+        "products": products_list,
+        "items": products_list,
+        "couriers": couriers_list,
+        "invoices": invoices_list,
+        "settlements": courier_settles,
+        "courierSettlements": courier_settles,
+        "partnerSettlements": partner_settles,
+        "partnerPayments": partner_settles,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def import_legacy_json(legacy_obj, data: dict) -> dict:
+    if isinstance(legacy_obj, list):
+        legacy_obj = {"invoices": legacy_obj}
+    if not isinstance(legacy_obj, dict):
+        raise ValueError("صيغة ملف JSON غير متوقعة.")
+
     items_df = data["items"].copy()
     couriers_df = data["couriers"].copy()
     invoices_df = data["invoices"].copy()
     settlements_df = data["settlements"].copy()
+    cfg = get_settings_map(data.get("settings", pd.DataFrame()))
+
+    raw_settings = legacy_obj.get("settings")
+    if isinstance(raw_settings, dict):
+        if raw_settings.get("projectName"):
+            cfg["project_name"] = str(raw_settings["projectName"]).strip()
+        if raw_settings.get("projectPhone"):
+            cfg["project_phone"] = str(raw_settings["projectPhone"]).strip()
+        if raw_settings.get("projectAddress"):
+            cfg["project_address"] = str(raw_settings["projectAddress"]).strip()
+        if raw_settings.get("partnerName"):
+            cfg["partner_name"] = str(raw_settings["partnerName"]).strip()
+        save_settings_map(cfg)
+
+    raw_items = legacy_obj.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raw_items = legacy_obj.get("products") if isinstance(legacy_obj.get("products"), list) else []
 
     existing_item_ids = set(items_df["id"].astype(str))
-    for it in legacy_obj.get("items", []):
-        iid = str(it.get("id") or uuid.uuid4().hex[:8])
-        if iid not in existing_item_ids:
+    existing_item_names = {str(n).strip() for n in items_df["name"].astype(str) if str(n).strip()}
+
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        iid = str(it.get("id") or it.get("productId") or uuid.uuid4().hex[:8]).strip()
+        iname = str(it.get("name") or it.get("item_name") or it.get("title") or "").strip()
+        if not iname:
+            continue
+        unit_val = str(it.get("unit") or it.get("package") or "جردل/برطمان").strip()
+        cost_val = safe_float(it.get("cost") if it.get("cost") is not None else it.get("costPrice"), 0.0)
+        price_val = safe_float(it.get("price") if it.get("price") is not None else it.get("sellPrice"), 0.0)
+        stock_val = safe_float(it.get("stock") if it.get("stock") is not None else it.get("qty"), 0.0)
+        min_stock_val = safe_float(it.get("minStock") if it.get("minStock") is not None else it.get("min_stock"), 5.0)
+
+        if iid in existing_item_ids:
+            mask = items_df["id"].astype(str) == iid
+            items_df.loc[mask, "name"] = iname
+            items_df.loc[mask, "unit"] = unit_val
+            if cost_val > 0:
+                items_df.loc[mask, "cost"] = cost_val
+            if price_val > 0:
+                items_df.loc[mask, "price"] = price_val
+            items_df.loc[mask, "stock"] = stock_val
+            items_df.loc[mask, "min_stock"] = min_stock_val
+        elif iname in existing_item_names:
+            mask = items_df["name"].astype(str).str.strip() == iname
+            items_df.loc[mask, "stock"] = stock_val
+            if price_val > 0:
+                items_df.loc[mask, "price"] = price_val
+        else:
             items_df = pd.concat(
                 [
                     items_df,
                     pd.DataFrame([{
                         "id": iid,
-                        "name": str(it.get("name", "")),
-                        "unit": str(it.get("unit", "جردل/برطمان")),
-                        "cost": float(it.get("cost") or 0),
-                        "price": float(it.get("price") or 0),
-                        "stock": float(it.get("stock") or 0),
-                        "min_stock": float(it.get("minStock") or it.get("min_stock") or 5),
+                        "name": iname,
+                        "unit": unit_val,
+                        "cost": cost_val,
+                        "price": price_val,
+                        "stock": stock_val,
+                        "min_stock": min_stock_val,
                     }]),
                 ],
                 ignore_index=True,
             )
             existing_item_ids.add(iid)
+            existing_item_names.add(iname)
 
+    raw_couriers = legacy_obj.get("couriers") if isinstance(legacy_obj.get("couriers"), list) else []
     existing_courier_ids = set(couriers_df["id"].astype(str))
-    for c in legacy_obj.get("couriers", []):
-        cid = str(c.get("id") or uuid.uuid4().hex[:8])
-        if cid not in existing_courier_ids:
+    existing_courier_names = {str(n).strip() for n in couriers_df["name"].astype(str) if str(n).strip()}
+
+    for c in raw_couriers:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or c.get("courierId") or uuid.uuid4().hex[:8]).strip()
+        cname = str(c.get("name") or c.get("courierName") or "").strip()
+        if not cname:
+            continue
+        cphone = str(c.get("phone") or "").strip()
+        rate_type = str(c.get("rateType") or c.get("rate_type") or "fixed").strip()
+        rate_val = safe_float(c.get("rateVal") if c.get("rateVal") is not None else c.get("rate_val"), 25.0)
+        def_fee = safe_float(
+            c.get("defaultClientFee") if c.get("defaultClientFee") is not None else c.get("default_client_fee"),
+            45.0,
+        )
+
+        if cid not in existing_courier_ids and cname not in existing_courier_names:
             couriers_df = pd.concat(
                 [
                     couriers_df,
                     pd.DataFrame([{
                         "id": cid,
-                        "name": str(c.get("name", "")),
-                        "phone": str(c.get("phone", "")),
-                        "active": "yes",
+                        "name": cname,
+                        "phone": cphone,
+                        "active": str(c.get("active") or "yes"),
+                        "rate_type": rate_type,
+                        "rate_val": rate_val,
+                        "default_client_fee": def_fee,
                     }]),
                 ],
                 ignore_index=True,
             )
             existing_courier_ids.add(cid)
+            existing_courier_names.add(cname)
 
+    courier_name_to_id = {
+        str(r["name"]).strip(): str(r["id"]).strip()
+        for _, r in couriers_df.iterrows()
+        if str(r.get("name", "")).strip()
+    }
+    courier_id_to_name = {
+        str(r["id"]).strip(): str(r["name"]).strip()
+        for _, r in couriers_df.iterrows()
+        if str(r.get("id", "")).strip()
+    }
+
+    raw_invoices = legacy_obj.get("invoices") if isinstance(legacy_obj.get("invoices"), list) else []
     existing_inv_ids = set(invoices_df["id"].astype(str))
-    for inv in legacy_obj.get("invoices", []):
-        inv_id = str(inv.get("id") or uuid.uuid4().hex[:8])
-        if inv_id not in existing_inv_ids:
-            status_val = str(inv.get("status") or "delivered")
-            if status_val not in ("delivered", "under_prep"):
-                status_val = "delivered"
-            invoices_df = pd.concat(
-                [
-                    invoices_df,
-                    pd.DataFrame([{
-                        "id": inv_id,
-                        "invoice_no": str(inv.get("invoiceNo") or inv.get("invoice_no") or inv_id[-5:]),
-                        "customer_name": str(inv.get("customerName") or inv.get("customer_name") or "عميل"),
-                        "customer_phone": str(inv.get("customerPhone") or inv.get("customer_phone") or ""),
-                        "courier_id": str(inv.get("courierId") or inv.get("courier_id") or ""),
-                        "courier_name": str(inv.get("courierName") or inv.get("courier_name") or ""),
-                        "created_date": str(inv.get("createdDate") or inv.get("date") or date.today().isoformat()),
-                        "delivery_date": str(inv.get("deliveryDate") or inv.get("delivery_date") or inv.get("date") or date.today().isoformat()),
-                        "status": status_val,
-                        "discount": float(inv.get("discount") or 0),
-                        "customer_delivery": float(inv.get("customerDelivery") or inv.get("deliveryFee") or 0),
-                        "courier_fee": float(inv.get("courierFee") or 0),
-                        "items_json": json.dumps(inv.get("items") or [], ensure_ascii=False),
-                        "notes": str(inv.get("notes") or ""),
-                    }]),
-                ],
-                ignore_index=True,
-            )
-            existing_inv_ids.add(inv_id)
+
+    for idx_inv, inv in enumerate(raw_invoices, start=1):
+        if not isinstance(inv, dict):
+            continue
+        inv_id = str(inv.get("id") or f"INV-{1000 + len(invoices_df) + idx_inv}").strip()
+        if inv_id in existing_inv_ids:
+            continue
+
+        status_val = normalize_order_status(inv.get("orderStatus") or inv.get("status"))
+        pay_val = normalize_payment_type(inv.get("paymentType") or inv.get("payment_type"))
+        cid_raw = str(inv.get("courierId") or inv.get("courier_id") or "").strip()
+        cname_raw = str(inv.get("courierName") or inv.get("courier_name") or "").strip()
+
+        if not cid_raw and cname_raw in courier_name_to_id:
+            cid_raw = courier_name_to_id[cname_raw]
+        if not cname_raw and cid_raw in courier_id_to_name:
+            cname_raw = courier_id_to_name[cid_raw]
+
+        raw_lines = inv.get("items") or inv.get("items_json") or inv.get("lines") or []
+        norm_lines = parse_invoice_items(raw_lines)
+
+        disc_val = safe_float(inv.get("discount"), 0.0)
+        cust_del_val = safe_float(
+            inv.get("customerDelivery") if inv.get("customerDelivery") is not None else inv.get("deliveryFee"),
+            0.0,
+        )
+        c_fee_val = safe_float(
+            inv.get("courierFee") if inv.get("courierFee") is not None else inv.get("courierWage"),
+            cust_del_val,
+        )
+
+        created_dt = str(inv.get("createdDate") or inv.get("date") or date.today().isoformat()).strip()
+        delivery_dt = str(inv.get("deliveryDate") or inv.get("delivery_date") or created_dt).strip()
+
+        invoices_df = pd.concat(
+            [
+                invoices_df,
+                pd.DataFrame([{
+                    "id": inv_id,
+                    "invoice_no": str(inv.get("invoiceNo") or inv.get("invoice_no") or inv_id).strip(),
+                    "customer_id": str(inv.get("customerId") or inv.get("customer_id") or "").strip(),
+                    "customer_name": str(inv.get("customerName") or inv.get("customer_name") or "عميل").strip(),
+                    "customer_phone": str(inv.get("customerPhone") or inv.get("customer_phone") or "").strip(),
+                    "courier_id": cid_raw,
+                    "courier_name": cname_raw,
+                    "created_date": created_dt,
+                    "delivery_date": delivery_dt,
+                    "status": status_val,
+                    "payment_type": pay_val,
+                    "discount": disc_val,
+                    "customer_delivery": cust_del_val,
+                    "courier_fee": c_fee_val,
+                    "items_json": json.dumps(norm_lines, ensure_ascii=False),
+                    "notes": str(inv.get("notes") or "").strip(),
+                }]),
+            ],
+            ignore_index=True,
+        )
+        existing_inv_ids.add(inv_id)
+
+    raw_courier_settles = []
+    for key_name in ("settlements", "courierSettlements"):
+        if isinstance(legacy_obj.get(key_name), list):
+            for s in legacy_obj[key_name]:
+                if isinstance(s, dict):
+                    raw_courier_settles.append({**s, "type": s.get("type") or "courier"})
+
+    raw_partner_settles = []
+    for key_name in ("partnerSettlements", "partnerPayments"):
+        if isinstance(legacy_obj.get(key_name), list):
+            for p in legacy_obj[key_name]:
+                if isinstance(p, dict):
+                    raw_partner_settles.append({**p, "type": "partner"})
 
     existing_set_ids = set(settlements_df["id"].astype(str))
-    for st_row in legacy_obj.get("settlements", []):
-        sid = str(st_row.get("id") or uuid.uuid4().hex[:8])
-        if sid not in existing_set_ids:
-            settlements_df = pd.concat(
-                [
-                    settlements_df,
-                    pd.DataFrame([{
-                        "id": sid,
-                        "type": str(st_row.get("type") or "courier"),
-                        "party_id": str(st_row.get("partyId") or st_row.get("courierId") or ""),
-                        "party_name": str(st_row.get("partyName") or st_row.get("courierName") or ""),
-                        "amount": float(st_row.get("amount") or 0),
-                        "date": str(st_row.get("date") or date.today().isoformat()),
-                        "method": str(st_row.get("method") or "نقدي"),
-                        "status": str(st_row.get("status") or "معتمد"),
-                        "notes": str(st_row.get("notes") or ""),
-                    }]),
-                ],
-                ignore_index=True,
-            )
-            existing_set_ids.add(sid)
+    for st_row in raw_courier_settles + raw_partner_settles:
+        sid = str(st_row.get("id") or uuid.uuid4().hex[:8]).strip()
+        if sid in existing_set_ids:
+            continue
+        s_type = str(st_row.get("type") or "courier").strip()
+        if s_type not in ("courier", "partner"):
+            s_type = "courier"
+
+        party_id = str(st_row.get("partyId") or st_row.get("courierId") or st_row.get("party_id") or "").strip()
+        party_name = str(st_row.get("partyName") or st_row.get("courierName") or st_row.get("party_name") or "").strip()
+
+        if s_type == "partner":
+            party_id = party_id or "PARTNER"
+            party_name = party_name or cfg.get("partner_name", "الشريك")
+        else:
+            if not party_id and party_name in courier_name_to_id:
+                party_id = courier_name_to_id[party_name]
+            if not party_name and party_id in courier_id_to_name:
+                party_name = courier_id_to_name[party_id]
+
+        settlements_df = pd.concat(
+            [
+                settlements_df,
+                pd.DataFrame([{
+                    "id": sid,
+                    "type": s_type,
+                    "party_id": party_id,
+                    "party_name": party_name,
+                    "amount": safe_float(st_row.get("amount"), 0.0),
+                    "date": str(st_row.get("date") or date.today().isoformat()).strip(),
+                    "method": str(st_row.get("method") or "نقدي (كاش)").strip(),
+                    "status": str(st_row.get("status") or "completed").strip(),
+                    "notes": str(st_row.get("notes") or "").strip(),
+                }]),
+            ],
+            ignore_index=True,
+        )
+        existing_set_ids.add(sid)
 
     save_table("items", items_df)
     save_table("couriers", couriers_df)
@@ -350,11 +810,105 @@ def import_legacy_json(legacy_obj: dict, data: dict) -> dict:
     return cached_load_data()
 
 
+def render_printable_invoice_html(inv_row: pd.Series, items_df: pd.DataFrame, cfg: dict) -> str:
+    m = compute_invoice_metrics(inv_row, items_df)
+    lines = parse_invoice_items(inv_row.get("items_json", "[]"))
+    rows_html = ""
+    for idx, line in enumerate(lines, start=1):
+        line_total = safe_float(line.get("qty")) * safe_float(line.get("price"))
+        rows_html += f"""
+        <tr>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{idx}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;font-weight:700;">{line.get("name", "")}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{line.get("unit", "")}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">{fmt_num(line.get("qty"))}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{fmt_money(line.get("price"))}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">{fmt_money(line_total)}</td>
+        </tr>
+        """
+
+    status_label = "تحت التحضير" if normalize_order_status(inv_row.get("status")) == "under_prep" else "تم التسليم"
+    pay_label = "نقدي (كاش)" if normalize_payment_type(inv_row.get("payment_type")) == "cash" else "آجل (ذمم)"
+    notes_html = f"<div>ملاحظات: <strong>{inv_row.get('notes', '')}</strong></div>" if str(inv_row.get("notes", "")).strip() else ""
+    disc_html = (
+        f"<div style='display:flex;justify-content:space-between;color:#be123c;margin-bottom:6px;'>"
+        f"<span>خصم خاص للعميل:</span><strong>-{fmt_money(m['discount'])}</strong></div>"
+        if m["discount"] > 0
+        else ""
+    )
+
+    return f"""
+    <div class="printable-sheet">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3a512f;padding-bottom:12px;margin-bottom:16px;">
+            <div>
+                <h2 style="margin:0;color:#293722;font-size:22px;font-weight:800;">{cfg.get("project_name", "البركة للمخللات")}</h2>
+                <div style="font-size:12px;color:#4b5563;margin-top:4px;">{cfg.get("project_address", "")}</div>
+                <div style="font-size:12px;color:#4b5563;">هاتف: {cfg.get("project_phone", "")}</div>
+            </div>
+            <div style="text-align:left;font-size:12px;color:#1f2937;">
+                <span style="background:#e5ece0;color:#293722;padding:4px 10px;border-radius:8px;font-weight:800;display:inline-block;margin-bottom:6px;">فاتورة مبيعات وتوزيع</span>
+                <div>رقم الفاتورة: <strong>{inv_row.get("invoice_no") or inv_row.get("id")}</strong></div>
+                <div>تاريخ الفاتورة: <strong>{fmt_date(inv_row.get("created_date"))}</strong></div>
+                <div>تاريخ التسليم: <strong>{fmt_date(inv_row.get("delivery_date"))}</strong></div>
+                <div>الدفع: <strong>{pay_label}</strong></div>
+            </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:16px;font-size:12px;">
+            <div>
+                <div style="color:#64748b;margin-bottom:3px;">بيانات العميل:</div>
+                <div style="font-weight:800;font-size:14px;color:#111827;">{inv_row.get("customer_name") or "عميل"}</div>
+                <div style="color:#4b5563;">الهاتف: {inv_row.get("customer_phone") or "-"}</div>
+            </div>
+            <div style="border-right:1px solid #e2e8f0;padding-right:12px;">
+                <div style="color:#64748b;margin-bottom:3px;">بيانات التوصيل:</div>
+                <div style="font-weight:800;font-size:14px;color:#111827;">مندوب التوصيل: {inv_row.get("courier_name") or "-"}</div>
+                <div style="color:#4b5563;">حالة الأوردر: <strong>{status_label}</strong></div>
+                {notes_html}
+            </div>
+        </div>
+
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px;">
+            <thead>
+                <tr style="background:#3a512f;color:#ffffff;">
+                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">#</th>
+                    <th style="padding:8px;border:1px solid #3a512f;">الصنف</th>
+                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">الوحدة</th>
+                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">الكمية</th>
+                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">سعر الوحدة</th>
+                    <th style="padding:8px;border:1px solid #3a512f;text-align:left;">الإجمالي</th>
+                </tr>
+            </thead>
+            <tbody>{rows_html}</tbody>
+        </table>
+
+        <div style="display:flex;justify-content:flex-end;">
+            <div style="width:300px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font-size:12px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+                    <span>إجمالي البضاعة قبل الخصم:</span>
+                    <strong>{fmt_money(m["goods_subtotal"])}</strong>
+                </div>
+                {disc_html}
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;padding-bottom:8px;margin-bottom:8px;">
+                    <span>رسوم التوصيل:</span>
+                    <strong>{fmt_money(m["cust_delivery"])}</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#293722;">
+                    <span>الإجمالي النهائي المطلوب:</span>
+                    <span>{fmt_money(m["customer_total"])}</span>
+                </div>
+            </div>
+        </div>
+    </div>
+    """
+
+
 def main():
     data = cached_load_data()
+    cfg = get_settings_map(data.get("settings", pd.DataFrame()))
 
     if "auth_user" not in st.session_state:
-        login_screen(data["users"])
+        login_screen(data["users"], cfg)
         return
 
     user = st.session_state["auth_user"]
@@ -366,37 +920,85 @@ def main():
     settlements_df = data["settlements"].copy()
     users_df = data["users"].copy()
 
-    # الشريط الجانبي
+    # الشريط الجانبي بالهوية الزيتونية والذهبية + أزرار النسخ الاحتياطي JSON
     with st.sidebar:
-        st.markdown(f"### 👤 {user['name']}")
-        st.caption(f"الدور: {ROLE_LABELS.get(role, role)}")
-        if st.button("تحديث البيانات من Google Sheets", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
-        if st.button("تسجيل الخروج", use_container_width=True):
-            del st.session_state["auth_user"]
-            st.rerun()
+        st.markdown(
+            f"""
+            <div style="background:#314228;padding:14px;border-radius:14px;border-right:4px solid #e2b056;margin-bottom:12px;">
+                <div style="font-size:16px;font-weight:800;color:#ffffff;">🥒 {cfg.get("project_name", "البركة للمخللات")}</div>
+                <div style="font-size:11px;color:#ccd9c3;margin-top:2px;">إدارة التوزيع والشراكة</div>
+                <hr style="border-color:#49663a;margin:10px 0;">
+                <div style="font-size:13px;font-weight:700;color:#eccb88;">👤 {user['name']}</div>
+                <div style="font-size:11px;color:#e5ece0;">{ROLE_LABELS.get(role, role)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    # تحديد التبويبات المسموحة لكل دور
+        st.download_button(
+            label="📥 تحميل نسخة JSON كاملة",
+            data=build_export_json_payload(data),
+            file_name=f"pickles_erp_backup_{date.today().isoformat()}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+        c_sb1, c_sb2 = st.columns(2)
+        with c_sb1:
+            if st.button("🔄 تحديث", use_container_width=True):
+                st.cache_data.clear()
+                st.rerun()
+        with c_sb2:
+            if st.button("🚪 خروج", use_container_width=True):
+                del st.session_state["auth_user"]
+                st.rerun()
+
+        st.markdown(
+            """
+            <div style="background:#1f2a19;padding:12px;border-radius:12px;margin-top:14px;font-size:12px;border:1px solid #3a512f;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+                    <span style="color:#ccd9c3;">حصة الشريك (البضاعة):</span>
+                    <strong style="color:#e2b056;">100% صافي</strong>
+                </div>
+                <div style="display:flex;justify-content:space-between;">
+                    <span style="color:#ccd9c3;">ربحك (الإدارة):</span>
+                    <strong style="color:#34d399;">صافي التوصيل</strong>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # ترويسة الصفحة الرئيسية
+    st.markdown(
+        f"""
+        <div class="brand-header">
+            <h1>🥒 {cfg.get("project_name", "البركة للمخللات")} — نظام إدارة التوزيع والمبيعات</h1>
+            <p>تاريخ اليوم: {fmt_date(date.today().isoformat())} &nbsp;|&nbsp; الشريك المورد: <strong>{cfg.get("partner_name", "الشريك")}</strong> &nbsp;|&nbsp; قاعدة البيانات: Google Sheets (متصل)</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     if role == "admin":
         tabs_list = [
             "لوحة القيادة",
             "نقطة البيع والفواتير",
-            "المخزون والنواقص",
+            "المخزون ووارد الشريك",
             "تصفية المناديب والشريك",
             "المستخدمون والاستيراد",
         ]
     elif role == "partner":
         tabs_list = [
             "حساب البضاعة والشريك",
-            "المخزون والنواقص",
+            "المخزون ووارد الشريك",
         ]
     elif role == "staff":
         tabs_list = [
             "نقطة البيع والفواتير",
-            "المخزون والنواقص",
+            "المخزون ووارد الشريك",
         ]
-    else:  # courier
+    else:
         tabs_list = [
             "أوردراتي وعهدتي",
         ]
@@ -411,44 +1013,124 @@ def main():
         with selected_tab[idx]:
             st.subheader("📊 ملخص الأداء والذمم المالية")
 
-            delivered_inv = invoices_df[invoices_df["status"] == "delivered"] if not invoices_df.empty else pd.DataFrame()
-            prep_inv = invoices_df[invoices_df["status"] == "under_prep"] if not invoices_df.empty else pd.DataFrame()
+            delivered_inv = (
+                invoices_df[invoices_df["status"].apply(normalize_order_status) == "delivered"]
+                if not invoices_df.empty
+                else pd.DataFrame()
+            )
+            prep_inv = (
+                invoices_df[invoices_df["status"].apply(normalize_order_status) == "under_prep"]
+                if not invoices_df.empty
+                else pd.DataFrame()
+            )
 
             partner_goods_total = 0.0
+            delivery_rev_total = 0.0
+            courier_fee_total = 0.0
             delivery_profit_total = 0.0
-            courier_collect_total = 0.0
+            credit_sales_total = 0.0
+            total_discounts = 0.0
 
-            for _, r in delivered_inv.iterrows():
-                m = compute_invoice_metrics(r, items_df)
-                partner_goods_total += m["net_goods_for_partner"]
-                delivery_profit_total += m["delivery_profit"]
-                courier_collect_total += m["courier_collect"]
+            if not invoices_df.empty:
+                for _, r in invoices_df.iterrows():
+                    m = compute_invoice_metrics(r, items_df)
+                    total_discounts += m["discount"]
+                    if normalize_payment_type(r.get("payment_type")) == "credit":
+                        credit_sales_total += m["customer_total"]
+
+            if not delivered_inv.empty:
+                for _, r in delivered_inv.iterrows():
+                    m = compute_invoice_metrics(r, items_df)
+                    partner_goods_total += m["net_goods_for_partner"]
+                    delivery_rev_total += m["cust_delivery"]
+                    courier_fee_total += m["courier_fee"]
+                    delivery_profit_total += m["delivery_profit"]
 
             partner_paid = (
-                settlements_df[settlements_df["type"] == "partner"]["amount"].astype(float).sum()
+                settlements_df[settlements_df["type"] == "partner"]["amount"].apply(safe_float).sum()
                 if not settlements_df.empty
                 else 0.0
             )
             partner_balance = partner_goods_total - partner_paid
 
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("مستحقات الشريك (صافي البضاعة)", f"{fmt_num(partner_goods_total)} ج.م")
-            c2.metric("المدفوع للشريك / المتبقي له", f"{fmt_num(partner_paid)} / {fmt_num(partner_balance)} ج.م")
-            c3.metric("ربحك الصافي من التوصيل", f"{fmt_num(delivery_profit_total)} ج.م")
-            c4.metric("أوردرات تحت التحضير", f"{len(prep_inv)}")
-
-            st.divider()
-            st.markdown("#### ⚠️ تنبيه النواقص والأصناف المنتهية")
+            inv_sell_value = 0.0
             if not items_df.empty:
-                low_df = items_df[items_df["stock"].astype(float) <= items_df["min_stock"].astype(float)]
-                if low_df.empty:
-                    st.success("جميع الأصناف متوفرة فوق الحد الأدنى.")
+                for _, r in items_df.iterrows():
+                    rem_s = max(0.0, safe_float(r.get("stock"), 0.0))
+                    u_price = safe_float(r.get("price"), 0.0)
+                    inv_sell_value += rem_s * u_price
+
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("صافي مبيعات البضاعة (للشريك)", fmt_money(partner_goods_total), f"المتبقي للشريك: {fmt_money(partner_balance)}")
+            c2.metric("قيمة المخزون المتبقي", fmt_money(inv_sell_value), f"فواتير الآجل: {fmt_money(credit_sales_total)}")
+            c3.metric("إيراد التوصيل وأجور المناديب", fmt_money(delivery_rev_total), f"أجور المناديب: {fmt_money(courier_fee_total)}")
+            c4.metric("صافي ربحك (هامش التوصيل)", fmt_money(delivery_profit_total), f"أوردرات تحت التحضير: {len(prep_inv)}")
+
+            st.markdown(
+                f"""
+                <div class="finance-banner">
+                    <div style="font-weight:800;color:#e2b056;font-size:15px;margin-bottom:4px;">
+                        🛡️ ملخص الفصل المالي (البضاعة للشريك والتوصيل لك)
+                    </div>
+                    <div style="font-size:12px;color:#e5ece0;margin-bottom:10px;">
+                        100% من صافي قيمة البضاعة المباعة (بعد خصم العميل) تذهب للشريك، وربحك الصافي هو الفرق بين رسوم توصيل العميل وأجرة المندوب.
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center;">
+                        <div style="background:rgba(255,255,255,0.1);padding:8px;border-radius:10px;">
+                            <div style="font-size:11px;color:#ccd9c3;">حق الشريك (بضاعة مباعة)</div>
+                            <div style="font-weight:800;color:#eccb88;font-size:14px;">{fmt_money(partner_goods_total)}</div>
+                        </div>
+                        <div style="background:rgba(255,255,255,0.1);padding:8px;border-radius:10px;">
+                            <div style="font-size:11px;color:#ccd9c3;">ربحك الصافي (التوصيل)</div>
+                            <div style="font-weight:800;color:#34d399;font-size:14px;">{fmt_money(delivery_profit_total)}</div>
+                        </div>
+                        <div style="background:rgba(255,255,255,0.1);padding:8px;border-radius:10px;">
+                            <div style="font-size:11px;color:#ccd9c3;">إجمالي الخصومات الممنوحة</div>
+                            <div style="font-weight:800;color:#fda4af;font-size:14px;">{fmt_money(total_discounts)}</div>
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            col_chart, col_low = st.columns([2, 1])
+            with col_chart:
+                st.markdown("#### 📈 تحليل مبيعات الأصناف")
+                item_sales_map = {}
+                if not items_df.empty:
+                    for _, r in items_df.iterrows():
+                        item_sales_map[str(r.get("name", ""))] = 0.0
+                if not invoices_df.empty:
+                    for _, inv in invoices_df.iterrows():
+                        for line in parse_invoice_items(inv.get("items_json", "[]")):
+                            lname = str(line.get("name", "")).strip()
+                            amt = safe_float(line.get("qty")) * safe_float(line.get("price"))
+                            if lname:
+                                item_sales_map[lname] = item_sales_map.get(lname, 0.0) + amt
+                if item_sales_map:
+                    chart_df = pd.DataFrame({
+                        "الصنف": list(item_sales_map.keys()),
+                        "قيمة المبيعات": list(item_sales_map.values()),
+                    }).set_index("الصنف")
+                    st.bar_chart(chart_df, height=260)
                 else:
-                    st.dataframe(
-                        low_df[["name", "unit", "stock", "min_stock", "cost", "price"]],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                    st.info("لا توجد بيانات مبيعات كافية لرسم المخطط.")
+
+            with col_low:
+                st.markdown("#### ⚠️ نواقص المخزون والمنتهي")
+                if not items_df.empty:
+                    low_df = items_df[items_df["stock"].apply(safe_float) <= items_df["min_stock"].apply(safe_float)]
+                    if low_df.empty:
+                        st.success("جميع الأصناف متوفرة فوق الحد الأدنى.")
+                    else:
+                        st.dataframe(
+                            low_df[["name", "unit", "stock", "min_stock"]],
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                else:
+                    st.info("لا توجد أصناف مسجلة.")
 
     # ---------------------------------------------------------
     # 2. حساب البضاعة والشريك (Partner)
@@ -457,22 +1139,27 @@ def main():
         idx = tabs_list.index("حساب البضاعة والشريك")
         with selected_tab[idx]:
             st.subheader("🤝 كشف بضاعة ومستحقات الشريك")
-            delivered_inv = invoices_df[invoices_df["status"] == "delivered"] if not invoices_df.empty else pd.DataFrame()
-            partner_goods_total = sum(
-                compute_invoice_metrics(r, items_df)["net_goods_for_partner"]
-                for _, r in delivered_inv.iterrows()
+            delivered_inv = (
+                invoices_df[invoices_df["status"].apply(normalize_order_status) == "delivered"]
+                if not invoices_df.empty
+                else pd.DataFrame()
+            )
+            partner_goods_total = (
+                sum(compute_invoice_metrics(r, items_df)["net_goods_for_partner"] for _, r in delivered_inv.iterrows())
+                if not delivered_inv.empty
+                else 0.0
             )
             partner_paid = (
-                settlements_df[settlements_df["type"] == "partner"]["amount"].astype(float).sum()
+                settlements_df[settlements_df["type"] == "partner"]["amount"].apply(safe_float).sum()
                 if not settlements_df.empty
                 else 0.0
             )
             partner_rem = partner_goods_total - partner_paid
 
             k1, k2, k3 = st.columns(3)
-            k1.metric("إجمالي صافي مبيعات البضاعة", f"{fmt_num(partner_goods_total)} ج.م")
-            k2.metric("إجمالي المبالغ المستلمة/المحولة", f"{fmt_num(partner_paid)} ج.م")
-            k3.metric("الرصيد المتبقي للشريك", f"{fmt_num(partner_rem)} ج.م")
+            k1.metric("إجمالي صافي مبيعات البضاعة", fmt_money(partner_goods_total))
+            k2.metric("إجمالي المبالغ المستلمة/المحولة", fmt_money(partner_paid))
+            k3.metric("الرصيد المتبقي للشريك", fmt_money(partner_rem))
 
             st.markdown("#### سجل توريدات / دفعات الشريك")
             p_set = settlements_df[settlements_df["type"] == "partner"] if not settlements_df.empty else pd.DataFrame()
@@ -484,7 +1171,7 @@ def main():
     if "نقطة البيع والفواتير" in tabs_list:
         idx = tabs_list.index("نقطة البيع والفواتير")
         with selected_tab[idx]:
-            st.subheader("🧾 إنشاء فاتورة جديدة وإدارة الفواتير")
+            st.subheader("🧾 إنشاء فاتورة جديدة وإدارة الفواتير وطباعتها")
 
             if items_df.empty:
                 st.warning("أضف أصنافاً في تبويب المخزون أولاً.")
@@ -503,13 +1190,18 @@ def main():
                         format_func=lambda x: courier_options.get(x, ""),
                     )
 
-                    col4, col5, col6 = st.columns(3)
+                    col4, col5, col6, col7 = st.columns(4)
                     created_dt = col4.date_input("تاريخ الفاتورة", value=date.today())
                     delivery_dt = col5.date_input("تاريخ التسليم للعميل", value=date.today())
                     order_status = col6.selectbox(
                         "حالة الأوردر",
                         options=["under_prep", "delivered"],
                         format_func=lambda x: "تحت التحضير (لم يستلمه المندوب بعد)" if x == "under_prep" else "تم التسليم للمندوب (مستحق التحصيل)",
+                    )
+                    payment_type = col7.selectbox(
+                        "طريقة الدفع",
+                        options=["cash", "credit"],
+                        format_func=lambda x: "نقدي (تحصيل فوري)" if x == "cash" else "آجل (مديونية على العميل)",
                     )
 
                     st.markdown("**الأصناف والكميات:**")
@@ -526,7 +1218,7 @@ def main():
                         price = ic3.number_input(
                             f"سعر الوحدة - {it['name']}",
                             min_value=0.0,
-                            value=float(it["price"] or 0),
+                            value=safe_float(it["price"], 0.0),
                             step=1.0,
                             key=f"price_{it['id']}",
                         )
@@ -534,15 +1226,16 @@ def main():
                             item_rows.append({
                                 "item_id": str(it["id"]),
                                 "name": str(it["name"]),
+                                "unit": str(it["unit"]),
                                 "qty": float(qty),
                                 "price": float(price),
-                                "cost": float(it["cost"] or 0),
+                                "cost": safe_float(it["cost"], 0.0),
                             })
 
-                    col7, col8, col9 = st.columns(3)
-                    discount = col7.number_input("خصم للعميل (ج.م)", min_value=0.0, step=1.0)
-                    cust_delivery = col8.number_input("توصيل للعميل في الفاتورة (ج.م)", min_value=0.0, step=1.0)
-                    courier_fee = col9.number_input("أجرة المندوب الفعلية (ج.م)", min_value=0.0, step=1.0)
+                    col8, col9, col10 = st.columns(3)
+                    discount = col8.number_input("خصم للعميل (ج.م)", min_value=0.0, step=1.0)
+                    cust_delivery = col9.number_input("توصيل للعميل في الفاتورة (ج.م)", min_value=0.0, step=1.0)
+                    courier_fee = col10.number_input("أجرة المندوب الفعلية (ج.م)", min_value=0.0, step=1.0)
                     notes = st.text_input("ملاحظات الفاتورة")
 
                     save_inv_btn = st.form_submit_button("💾 حفظ الفاتورة", use_container_width=True)
@@ -553,12 +1246,11 @@ def main():
                     elif not item_rows:
                         st.error("يرجى إدخال كمية أكبر من صفر لصنف واحد على الأقل.")
                     else:
-                        # التحقق من توفر المخزون
                         stock_ok = True
                         updated_items = items_df.copy()
                         for line in item_rows:
                             mask = updated_items["id"].astype(str) == line["item_id"]
-                            avail = float(updated_items.loc[mask, "stock"].iloc[0])
+                            avail = safe_float(updated_items.loc[mask, "stock"].iloc[0], 0.0)
                             if line["qty"] > avail:
                                 st.error(f"الكمية المطلوبة للصنف ({line['name']}) أكبر من المتاح في المخزن ({fmt_num(avail)}).")
                                 stock_ok = False
@@ -571,13 +1263,15 @@ def main():
                             new_inv = pd.DataFrame([{
                                 "id": new_id,
                                 "invoice_no": inv_no,
+                                "customer_id": "",
                                 "customer_name": customer_name.strip(),
                                 "customer_phone": customer_phone.strip(),
                                 "courier_id": selected_courier_id,
                                 "courier_name": courier_options.get(selected_courier_id, ""),
                                 "created_date": created_dt.isoformat(),
                                 "delivery_date": delivery_dt.isoformat(),
-                                "status": order_status,
+                                "status": normalize_order_status(order_status),
+                                "payment_type": normalize_payment_type(payment_type),
                                 "discount": float(discount),
                                 "customer_delivery": float(cust_delivery),
                                 "courier_fee": float(courier_fee),
@@ -587,52 +1281,103 @@ def main():
                             invoices_df = pd.concat([invoices_df, new_inv], ignore_index=True)
                             save_table("items", updated_items)
                             save_table("invoices", invoices_df)
+                            st.session_state["print_preview_inv_id"] = new_id
                             st.success(f"تم حفظ الفاتورة رقم #{inv_no} بنجاح.")
                             st.rerun()
 
+            # معاينة الفاتورة للطباعة المباشرة (Ctrl+P)
+            preview_inv_id = st.session_state.get("print_preview_inv_id")
+            if preview_inv_id and not invoices_df.empty:
+                matched_inv = invoices_df[invoices_df["id"].astype(str) == str(preview_inv_id)]
+                if not matched_inv.empty:
+                    st.markdown("---")
+                    st.markdown("#### 🖨️ معاينة الفاتورة الجاهزة للطباعة")
+                    st.markdown(render_printable_invoice_html(matched_inv.iloc[0], items_df, cfg), unsafe_allow_html=True)
+                    p_col1, p_col2 = st.columns([1, 4])
+                    with p_col1:
+                        st.components.v1.html(
+                            """
+                            <button onclick="window.parent.print()" style="background:#3a512f;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-family:Cairo,sans-serif;font-weight:700;cursor:pointer;width:100%;">
+                                🖨️ طباعة الفاتورة الآن
+                            </button>
+                            """,
+                            height=52,
+                        )
+                    with p_col2:
+                        if st.button("إغلاق معاينة الطباعة", key="close_print_preview"):
+                            del st.session_state["print_preview_inv_id"]
+                            st.rerun()
+
             st.divider()
-            st.markdown("#### سجل الفواتير وتسليم الأوردرات للمناديب")
+            st.markdown("#### سجل الفواتير وتسليم الأوردرات للمناديب وطباعتها")
             if not invoices_df.empty:
                 for idx_row, inv in invoices_df.iloc[::-1].iterrows():
                     m = compute_invoice_metrics(inv, items_df)
-                    status_badge = "⏳ تحت التحضير" if inv["status"] == "under_prep" else "✅ تم التسليم للمندوب"
+                    cur_status = normalize_order_status(inv.get("status"))
+                    status_badge = "⏳ تحت التحضير" if cur_status == "under_prep" else "✅ تم التسليم للمندوب"
                     with st.expander(
-                        f"فاتورة #{inv['invoice_no']} | {inv['customer_name']} | المندوب: {inv['courier_name'] or '-'} | تسليم: {fmt_date(inv['delivery_date'])} | {status_badge} | إجمالي العميل: {fmt_num(m['customer_total'])} ج.م"
+                        f"فاتورة #{inv['invoice_no']} | {inv['customer_name']} | المندوب: {inv['courier_name'] or '-'} | تسليم: {fmt_date(inv['delivery_date'])} | {status_badge} | إجمالي العميل: {fmt_money(m['customer_total'])}"
                     ):
                         lines = parse_invoice_items(inv.get("items_json", "[]"))
                         if lines:
-                            st.table(pd.DataFrame(lines)[["name", "qty", "price"]])
+                            normalized_lines = [
+                                {
+                                    "الصنف": row.get("name") or row.get("item_name") or row.get("title") or "صنف",
+                                    "الوحدة": row.get("unit") or "وحدة",
+                                    "الكمية": fmt_num(row.get("qty") if row.get("qty") is not None else row.get("quantity", 0)),
+                                    "سعر الوحدة": fmt_money(row.get("price") if row.get("price") is not None else row.get("unit_price", 0)),
+                                }
+                                for row in lines
+                                if isinstance(row, dict)
+                            ]
+                            if normalized_lines:
+                                st.table(pd.DataFrame(normalized_lines))
+                            else:
+                                st.info("لا توجد بنود تفصيلية في هذا السجل.")
+                        else:
+                            st.info("لا توجد بنود في هذا السجل.")
+
                         st.write(
-                            f"إجمالي البضاعة: **{fmt_num(m['goods_subtotal'])}** | "
-                            f"الخصم: **{fmt_num(m['discount'])}** | "
-                            f"توصيل للعميل: **{fmt_num(m['cust_delivery'])}** | "
-                            f"صافي المطلوب من العميل: **{fmt_num(m['customer_total'])} ج.م**"
+                            f"إجمالي البضاعة: **{fmt_money(m['goods_subtotal'])}** | "
+                            f"الخصم: **{fmt_money(m['discount'])}** | "
+                            f"توصيل للعميل: **{fmt_money(m['cust_delivery'])}** | "
+                            f"صافي المطلوب من العميل: **{fmt_money(m['customer_total'])}**"
                         )
-                        if inv["status"] == "under_prep":
-                            if st.button("🚚 تسليم للمندوب الآن", key=f"deliver_{inv['id']}"):
-                                invoices_df.loc[idx_row, "status"] = "delivered"
-                                save_table("invoices", invoices_df)
-                                st.success("تم تحويل حالة الأوردر إلى: تم التسليم للمندوب.")
+
+                        act_c1, act_c2, act_c3 = st.columns(3)
+                        with act_c1:
+                            if st.button("🖨️ معاينة وطباعة الفاتورة", key=f"print_{inv['id']}", use_container_width=True):
+                                st.session_state["print_preview_inv_id"] = str(inv["id"])
                                 st.rerun()
-                        if role == "admin":
-                            if st.button("🗑️ حذف الفاتورة وإعادة المخزون", key=f"del_inv_{inv['id']}"):
-                                restored_items = items_df.copy()
-                                for line in lines:
-                                    mask = restored_items["id"].astype(str) == str(line.get("item_id", ""))
-                                    if mask.any():
-                                        cur_s = float(restored_items.loc[mask, "stock"].iloc[0])
-                                        restored_items.loc[mask, "stock"] = cur_s + float(line.get("qty") or 0)
-                                invoices_df = invoices_df.drop(index=idx_row)
-                                save_table("items", restored_items)
-                                save_table("invoices", invoices_df)
-                                st.success("تم حذف الفاتورة وإعادة الكميات للمخزون.")
-                                st.rerun()
+                        with act_c2:
+                            if cur_status == "under_prep":
+                                if st.button("🚚 تسليم للمندوب الآن", key=f"deliver_{inv['id']}", use_container_width=True):
+                                    invoices_df.loc[idx_row, "status"] = "delivered"
+                                    save_table("invoices", invoices_df)
+                                    st.success("تم تحويل حالة الأوردر إلى: تم التسليم للمندوب.")
+                                    st.rerun()
+                        with act_c3:
+                            if role == "admin":
+                                if st.button("🗑️ حذف الفاتورة وإعادة المخزون", key=f"del_inv_{inv['id']}", use_container_width=True):
+                                    restored_items = items_df.copy()
+                                    for line in lines:
+                                        mask = restored_items["id"].astype(str) == str(line.get("item_id", ""))
+                                        if not mask.any() and line.get("name"):
+                                            mask = restored_items["name"].astype(str).str.strip() == str(line.get("name", "")).strip()
+                                        if mask.any():
+                                            cur_s = safe_float(restored_items.loc[mask, "stock"].iloc[0], 0.0)
+                                            restored_items.loc[mask, "stock"] = cur_s + safe_float(line.get("qty") or 0, 0.0)
+                                    invoices_df = invoices_df.drop(index=idx_row)
+                                    save_table("items", restored_items)
+                                    save_table("invoices", invoices_df)
+                                    st.success("تم حذف الفاتورة وإعادة الكميات للمخزون.")
+                                    st.rerun()
 
     # ---------------------------------------------------------
-    # 4. المخزون والنواقص (Admin / Partner / Staff)
+    # 4. المخزون ووارد الشريك (Admin / Partner / Staff)
     # ---------------------------------------------------------
-    if "المخزون والنواقص" in tabs_list:
-        idx = tabs_list.index("المخزون والنواقص")
+    if "المخزون ووارد الشريك" in tabs_list:
+        idx = tabs_list.index("المخزون ووارد الشريك")
         with selected_tab[idx]:
             st.subheader("📦 إدارة المخزون والوارد والنواقص")
 
@@ -651,7 +1396,7 @@ def main():
                 if sub_item and name.strip():
                     existing_mask = items_df["name"].astype(str).str.strip() == name.strip()
                     if existing_mask.any():
-                        cur_stock = float(items_df.loc[existing_mask, "stock"].iloc[0])
+                        cur_stock = safe_float(items_df.loc[existing_mask, "stock"].iloc[0], 0.0)
                         items_df.loc[existing_mask, "stock"] = cur_stock + float(add_qty)
                         if cost > 0:
                             items_df.loc[existing_mask, "cost"] = float(cost)
@@ -676,7 +1421,7 @@ def main():
             only_low = st.checkbox("عرض النواقص والأصناف المنتهية فقط")
             view_df = items_df.copy()
             if only_low and not view_df.empty:
-                view_df = view_df[view_df["stock"].astype(float) <= view_df["min_stock"].astype(float)]
+                view_df = view_df[view_df["stock"].apply(safe_float) <= view_df["min_stock"].apply(safe_float)]
             st.dataframe(view_df, use_container_width=True, hide_index=True)
 
     # ---------------------------------------------------------
@@ -698,7 +1443,11 @@ def main():
                 format_func=lambda x: courier_filter_map.get(x, ""),
             )
 
-            delivered_inv = invoices_df[invoices_df["status"] == "delivered"] if not invoices_df.empty else pd.DataFrame()
+            delivered_inv = (
+                invoices_df[invoices_df["status"].apply(normalize_order_status) == "delivered"]
+                if not invoices_df.empty
+                else pd.DataFrame()
+            )
             day_inv = (
                 delivered_inv[delivered_inv["delivery_date"].astype(str).str[:10] == filter_delivery_date.isoformat()]
                 if not delivered_inv.empty
@@ -724,16 +1473,16 @@ def main():
                         "رقم الفاتورة": r["invoice_no"],
                         "العميل": r["customer_name"],
                         "المندوب": r["courier_name"],
-                        "تحصيل العميل": fmt_num(m["courier_collect"]),
-                        "أجرة المندوب": fmt_num(m["courier_fee"]),
-                        "صافي توريد المندوب": fmt_num(m["courier_net_to_remit"]),
+                        "تحصيل العميل": fmt_money(m["courier_collect"]),
+                        "أجرة المندوب": fmt_money(m["courier_fee"]),
+                        "صافي توريد المندوب": fmt_money(m["courier_net_to_remit"]),
                     })
                 st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
                 m1, m2, m3 = st.columns(3)
-                m1.metric("إجمالي التحصيل من العملاء", f"{fmt_num(total_collect_day)} ج.م")
-                m2.metric("إجمالي أجرة المناديب", f"{fmt_num(total_fee_day)} ج.م")
-                m3.metric("صافي المطلوب توريده للإدارة اليوم", f"{fmt_num(total_net_remit_day)} ج.م")
+                m1.metric("إجمالي التحصيل من العملاء", fmt_money(total_collect_day))
+                m2.metric("إجمالي أجرة المناديب", fmt_money(total_fee_day))
+                m3.metric("صافي المطلوب توريده للإدارة اليوم", fmt_money(total_net_remit_day))
 
             st.divider()
             st.markdown("#### تسجيل توريد عهدة أو دفعة للشريك")
@@ -747,7 +1496,7 @@ def main():
                 party_options = {}
                 for _, c in couriers_df.iterrows():
                     party_options[str(c["id"])] = str(c["name"])
-                party_options["PARTNER"] = "الشريك"
+                party_options["PARTNER"] = cfg.get("partner_name", "الشريك")
 
                 party_id = s2.selectbox(
                     "الجهة",
@@ -788,27 +1537,47 @@ def main():
         with selected_tab[idx]:
             st.subheader(f"📦 أوردراتي وعهدتي — {user['name']}")
             cid = str(user.get("courier_id", "")).strip()
-            my_inv = invoices_df[invoices_df["courier_id"].astype(str) == cid] if cid and not invoices_df.empty else pd.DataFrame()
-            my_deliv = my_inv[my_inv["status"] == "delivered"] if not my_inv.empty else pd.DataFrame()
+            my_inv = (
+                invoices_df[invoices_df["courier_id"].astype(str) == cid]
+                if cid and not invoices_df.empty
+                else pd.DataFrame()
+            )
+            my_deliv = (
+                my_inv[my_inv["status"].apply(normalize_order_status) == "delivered"]
+                if not my_inv.empty
+                else pd.DataFrame()
+            )
 
-            total_collect = sum(compute_invoice_metrics(r, items_df)["courier_collect"] for _, r in my_deliv.iterrows())
-            total_fee = sum(compute_invoice_metrics(r, items_df)["courier_fee"] for _, r in my_deliv.iterrows())
-            total_net = sum(compute_invoice_metrics(r, items_df)["courier_net_to_remit"] for _, r in my_deliv.iterrows())
+            total_collect = (
+                sum(compute_invoice_metrics(r, items_df)["courier_collect"] for _, r in my_deliv.iterrows())
+                if not my_deliv.empty
+                else 0.0
+            )
+            total_fee = (
+                sum(compute_invoice_metrics(r, items_df)["courier_fee"] for _, r in my_deliv.iterrows())
+                if not my_deliv.empty
+                else 0.0
+            )
+            total_net = (
+                sum(compute_invoice_metrics(r, items_df)["courier_net_to_remit"] for _, r in my_deliv.iterrows())
+                if not my_deliv.empty
+                else 0.0
+            )
             my_paid = (
                 settlements_df[
                     (settlements_df["type"] == "courier") & (settlements_df["party_id"].astype(str) == cid)
                 ]["amount"]
-                .astype(float)
+                .apply(safe_float)
                 .sum()
                 if not settlements_df.empty
                 else 0.0
             )
 
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("تحصيل أوردراتي المُسلمة", f"{fmt_num(total_collect)} ج.م")
-            c2.metric("أجرتي المستحقة", f"{fmt_num(total_fee)} ج.م")
-            c3.metric("صافي التوريد المستحق", f"{fmt_num(total_net)} ج.م")
-            c4.metric("المورد فعلياً / المتبقي", f"{fmt_num(my_paid)} / {fmt_num(total_net - my_paid)} ج.م")
+            c1.metric("تحصيل أوردراتي المُسلمة", fmt_money(total_collect))
+            c2.metric("أجرتي المستحقة", fmt_money(total_fee))
+            c3.metric("صافي التوريد المستحق", fmt_money(total_net))
+            c4.metric("المورد فعلياً / المتبقي", f"{fmt_num(my_paid)} / {fmt_money(total_net - my_paid)}")
 
             if not my_inv.empty:
                 st.dataframe(
@@ -858,7 +1627,12 @@ def main():
             uploaded_json = st.file_uploader("اختر ملف JSON المصدر من النظام السابق", type=["json"])
             if uploaded_json is not None and st.button("بدء استيراد البيانات إلى Google Sheets", use_container_width=True):
                 try:
-                    legacy_obj = json.loads(uploaded_json.getvalue().decode("utf-8"))
+                    raw_bytes = uploaded_json.getvalue()
+                    try:
+                        text_content = raw_bytes.decode("utf-8-sig")
+                    except UnicodeDecodeError:
+                        text_content = raw_bytes.decode("cp1256", errors="replace")
+                    legacy_obj = json.loads(text_content)
                     import_legacy_json(legacy_obj, data)
                     st.success("تم استيراد بياناتك السابقة بنجاح إلى Google Sheets دون حذف بياناتك الحالية.")
                     st.rerun()
