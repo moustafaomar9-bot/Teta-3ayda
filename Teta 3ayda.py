@@ -1593,11 +1593,23 @@ def main():
                     st.success("تم تحديث المخزون بنجاح.")
                     st.rerun()
 
-            # حساب المباع (الصادر) لكل صنف من الفواتير
+            # حساب المباع (الصادر) لكل صنف من الفواتير (مطابق لنسخة HTML: الفواتير المُسلّمة فقط افتراضياً)
+            sold_scope = st.radio(
+                "مرجع احتساب المباع (الصادر)",
+                options=["delivered", "all"],
+                format_func=lambda x: "الفواتير المُسلّمة فقط (مطابق لنسخة HTML)" if x == "delivered" else "كل الفواتير (شامل تحت التحضير)",
+                horizontal=True,
+                key="stock_sold_scope_radio",
+            )
+            sold_source_df = (
+                invoices_df[invoices_df["status"].apply(normalize_order_status) == "delivered"]
+                if (sold_scope == "delivered" and not invoices_df.empty)
+                else invoices_df
+            )
             sold_by_item_id = {}
             sold_by_item_name = {}
-            if not invoices_df.empty:
-                for _, inv in invoices_df.iterrows():
+            if sold_source_df is not None and not sold_source_df.empty:
+                for _, inv in sold_source_df.iterrows():
                     for line in parse_invoice_items(inv.get("items_json", "[]")):
                         q = safe_float(line.get("qty"), 0.0)
                         lid = str(line.get("item_id", "") or "").strip()
