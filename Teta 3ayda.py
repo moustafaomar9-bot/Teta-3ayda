@@ -900,7 +900,7 @@ def render_printable_invoice_html(inv_row: pd.Series, items_df: pd.DataFrame, cf
         else ""
     )
 
-    proj_name = cfg.get("project_name", "Teta 3ayda")
+    proj_name = cfg.get("project_name", "البركة للمخللات")
     proj_addr = cfg.get("project_address", "")
     proj_phone = cfg.get("project_phone", "")
     inv_no_disp = str(inv_row.get("invoice_no") or inv_row.get("id") or "").lstrip("-")
@@ -1504,11 +1504,11 @@ def main():
             st.markdown("#### جدول أرصدة الأصناف الحالية")
             filter_mode = st.selectbox(
                 "تصفية الأصناف",
-                options=["all", "low", "available"],
+                options=["all", "low", "out"],
                 format_func=lambda x: {
                     "all": "عرض كل الأصناف",
-                    "low": "عرض النواقص فقط",
-                    "available": "عرض المتوفر فقط",
+                    "low": "النواقص والأصناف المنتهية فقط",
+                    "out": "الأصناف المنتهية تماماً (0)",
                 }[x],
                 label_visibility="collapsed",
             )
@@ -1521,20 +1521,33 @@ def main():
                     iid = str(r.get("id", "") or "").strip()
                     iname = str(r.get("name", "") or "").strip()
                     iunit = str(r.get("unit", "برطمان") or "برطمان").strip()
-                    partner_unit_cost = safe_float(r.get("cost"), 0.0)
+                    raw_cost = safe_float(r.get("cost"), 0.0)
+                    raw_price = safe_float(r.get("price"), 0.0)
+                    # إذا كان سعر التكلفة للشريك غير مسجل نستخدم سعر الصنف كبديل تلقائي
+                    partner_unit_price = raw_cost if raw_cost > 0 else raw_price
                     rem_stock = max(0.0, safe_float(r.get("stock"), 0.0))
                     min_st = safe_float(r.get("min_stock"), 5.0)
                     sold_qty = sold_by_item_id.get(iid, sold_by_item_name.get(iname, 0.0))
                     total_in = rem_stock + sold_qty
-                    is_low = rem_stock <= min_st
+                    is_out = rem_stock <= 0
+                    is_low = (not is_out) and (rem_stock <= min_st)
 
-                    if filter_mode == "low" and not is_low:
+                    if filter_mode == "low" and not (is_out or is_low):
                         continue
-                    if filter_mode == "available" and is_low:
+                    if filter_mode == "out" and not is_out:
                         continue
 
-                    rem_val = rem_stock * partner_unit_cost
-                    if is_low:
+                    rem_val = rem_stock * partner_unit_price
+                    if is_out:
+                        status_badge = (
+                            '<span style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;'
+                            'padding:3px 12px;border-radius:999px;font-weight:700;font-size:12px;">منتهي (0)</span>'
+                        )
+                        stock_pill = (
+                            f'<span style="background:#fee2e2;color:#b91c1c;font-weight:800;'
+                            f'padding:3px 10px;border-radius:8px;display:inline-block;">{fmt_num(rem_stock)}</span>'
+                        )
+                    elif is_low:
                         status_badge = (
                             '<span style="background:#fef3c7;color:#b45309;border:1px solid #fde68a;'
                             'padding:3px 12px;border-radius:999px;font-weight:700;font-size:12px;">ناقص</span>'
@@ -1558,7 +1571,7 @@ def main():
                         f'<tr style="background:{row_bg};border-bottom:1px solid #e5e7eb;">'
                         f'<td style="padding:11px 12px;font-weight:700;color:#111827;">{iname}</td>'
                         f'<td style="padding:11px 12px;color:#4b5563;">{iunit}</td>'
-                        f'<td style="padding:11px 12px;font-weight:700;color:#1f2937;">{fmt_money(partner_unit_cost)}</td>'
+                        f'<td style="padding:11px 12px;font-weight:700;color:#1f2937;">{fmt_money(partner_unit_price)}</td>'
                         f'<td style="padding:11px 12px;color:#1f2937;">{fmt_num(total_in)}</td>'
                         f'<td style="padding:11px 12px;color:#2563eb;font-weight:700;">{fmt_num(sold_qty)}</td>'
                         f'<td style="padding:11px 12px;">{stock_pill}</td>'
@@ -1584,6 +1597,50 @@ def main():
                     "</table></div>",
                 ])
                 st.markdown(stock_table_html, unsafe_allow_html=True)
+
+                if role in ("admin", "staff"):
+                    with st.expander("✏️ تعديل رصيد أو سعر صنف قائم"):
+                        edit_map = {
+                            str(r["id"]): f"{r['name']} ({r['unit']}) — المتبقي الحالي: {fmt_num(r['stock'])}"
+                            for _, r in items_df.iterrows()
+                        }
+                        sel_edit_id = st.selectbox(
+                            "اختر الصنف للتعديل",
+                            options=list(edit_map.keys()),
+                            format_func=lambda x: edit_map.get(x, ""),
+                            key="edit_stock_select",
+                        )
+                        cur_row = items_df[items_df["id"].astype(str) == str(sel_edit_id)].iloc[0]
+                        ec1, ec2, ec3 = st.columns(3)
+                        new_rem_stock = ec1.number_input(
+                            "المتبقي الفعلي الجديد",
+                            min_value=0.0,
+                            value=max(0.0, safe_float(cur_row.get("stock"), 0.0)),
+                            step=1.0,
+                            key="edit_rem_stock_val",
+                        )
+                        new_unit_cost = ec2.number_input(
+                            "سعر البضاعة (للشريك)",
+                            min_value=0.0,
+                            value=max(0.0, safe_float(cur_row.get("cost") or cur_row.get("price"), 0.0)),
+                            step=1.0,
+                            key="edit_unit_cost_val",
+                        )
+                        new_min_st = ec3.number_input(
+                            "حد التنبيه للنواقص",
+                            min_value=0.0,
+                            value=max(0.0, safe_float(cur_row.get("min_stock"), 5.0)),
+                            step=1.0,
+                            key="edit_min_stock_val",
+                        )
+                        if st.button("💾 حفظ تعديل الصنف", key="save_edit_stock_btn"):
+                            mask_ed = items_df["id"].astype(str) == str(sel_edit_id)
+                            items_df.loc[mask_ed, "stock"] = float(new_rem_stock)
+                            items_df.loc[mask_ed, "cost"] = float(new_unit_cost)
+                            items_df.loc[mask_ed, "min_stock"] = float(new_min_st)
+                            save_table("items", items_df)
+                            st.success("تم تحديث بيانات الصنف بنجاح.")
+                            st.rerun()
 
                 if role == "admin":
                     with st.expander("🗑️ حذف صنف من المخزون"):
