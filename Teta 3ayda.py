@@ -1045,13 +1045,14 @@ def main():
             unsafe_allow_html=True,
         )
 
-        st.download_button(
-            label="📥 تحميل نسخة JSON كاملة",
-            data=build_export_json_payload(data),
-            file_name=f"pickles_erp_backup_{date.today().isoformat()}.json",
-            mime="application/json",
-            use_container_width=True,
-        )
+        if role == "admin":
+            st.download_button(
+                label="📥 تحميل نسخة JSON كاملة",
+                data=build_export_json_payload(data),
+                file_name=f"pickles_erp_backup_{date.today().isoformat()}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
 
         c_sb1, c_sb2 = st.columns(2)
         with c_sb1:
@@ -1100,7 +1101,6 @@ def main():
         ]
     elif role == "partner":
         tabs_list = [
-            "حساب البضاعة والشريك",
             "المخزون ووارد الشريك",
         ]
     elif role == "staff":
