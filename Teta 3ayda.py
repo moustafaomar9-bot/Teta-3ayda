@@ -650,6 +650,18 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
     if not isinstance(raw_items, list) or not raw_items:
         raw_items = legacy_obj.get("products") if isinstance(legacy_obj.get("products"), list) else []
 
+    # تجميع كميات أذون التوريد (supplyVouchers) لكل صنف إذا وُجدت في النسخة الاحتياطية
+    supply_qty_by_pid = {}
+    supply_cost_by_pid = {}
+    raw_vouchers = legacy_obj.get("supplyVouchers") if isinstance(legacy_obj.get("supplyVouchers"), list) else []
+    for sv in raw_vouchers:
+        if isinstance(sv, dict):
+            pid_s = str(sv.get("productId") or sv.get("product_id") or "").strip()
+            if pid_s:
+                supply_qty_by_pid[pid_s] = supply_qty_by_pid.get(pid_s, 0.0) + safe_float(sv.get("qty"), 0.0)
+                if safe_float(sv.get("costPrice"), 0.0) > 0:
+                    supply_cost_by_pid[pid_s] = safe_float(sv.get("costPrice"), 0.0)
+
     existing_item_ids = set(items_df["id"].astype(str))
     existing_item_names = {str(n).strip() for n in items_df["name"].astype(str) if str(n).strip()}
 
@@ -663,7 +675,10 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
         unit_val = str(it.get("unit") or it.get("package") or "جردل/برطمان").strip()
         cost_val = safe_float(it.get("cost") if it.get("cost") is not None else it.get("costPrice"), 0.0)
         price_val = safe_float(it.get("price") if it.get("price") is not None else it.get("sellPrice"), 0.0)
-        stock_val = safe_float(it.get("stock") if it.get("stock") is not None else it.get("qty"), 0.0)
+        v_stock = supply_qty_by_pid.get(iid, 0.0)
+        stock_val = safe_float(it.get("stock") if it.get("stock") is not None else (v_stock if v_stock > 0 else it.get("qty")), 0.0)
+        if cost_val <= 0 and iid in supply_cost_by_pid:
+            cost_val = supply_cost_by_pid[iid]
         min_stock_val = safe_float(it.get("minStock") if it.get("minStock") is not None else it.get("min_stock"), 5.0)
 
         if iid in existing_item_ids:
