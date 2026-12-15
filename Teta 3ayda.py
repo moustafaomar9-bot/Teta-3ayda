@@ -358,6 +358,9 @@ def load_all_data() -> dict:
             ws.update(f"A1:{end_col}{len(out_rows)}", out_rows, value_input_option="USER_ENTERED")
 
         data[tab] = df
+    for k, df_tab in data.items():
+        if isinstance(df_tab, pd.DataFrame):
+            data[k] = df_tab.astype(object)
     return data
 
 
@@ -650,10 +653,10 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
     if not isinstance(legacy_obj, dict):
         raise ValueError("صيغة ملف JSON غير متوقعة.")
 
-    items_df = data["items"].copy()
-    couriers_df = data["couriers"].copy()
-    invoices_df = data["invoices"].copy()
-    settlements_df = data["settlements"].copy()
+    items_df = data["items"].copy().astype(object)
+    couriers_df = data["couriers"].copy().astype(object)
+    invoices_df = data["invoices"].copy().astype(object)
+    settlements_df = data["settlements"].copy().astype(object)
     cfg = get_settings_map(data.get("settings", pd.DataFrame()))
 
     raw_settings = legacy_obj.get("settings")
@@ -721,7 +724,7 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
         else:
             items_df = pd.concat(
                 [
-                    items_df,
+                    items_df.astype(object),
                     pd.DataFrame([{
                         "id": iid,
                         "name": iname,
@@ -759,7 +762,7 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
         if cid not in existing_courier_ids and cname not in existing_courier_names:
             couriers_df = pd.concat(
                 [
-                    couriers_df,
+                    couriers_df.astype(object),
                     pd.DataFrame([{
                         "id": cid,
                         "name": cname,
@@ -1024,11 +1027,11 @@ def main():
     user = st.session_state["auth_user"]
     role = user["role"]
 
-    items_df = data["items"].copy()
-    couriers_df = data["couriers"].copy()
-    invoices_df = data["invoices"].copy()
-    settlements_df = data["settlements"].copy()
-    users_df = data["users"].copy()
+    items_df = data["items"].copy().astype(object)
+    couriers_df = data["couriers"].copy().astype(object)
+    invoices_df = data["invoices"].copy().astype(object)
+    settlements_df = data["settlements"].copy().astype(object)
+    users_df = data["users"].copy().astype(object)
 
     # الشريط الجانبي بالهوية الزيتونية والذهبية + أزرار النسخ الاحتياطي JSON
     with st.sidebar:
@@ -1457,7 +1460,7 @@ def main():
                                 "items_json": json.dumps(item_rows, ensure_ascii=False),
                                 "notes": notes.strip(),
                             }])
-                            invoices_df = pd.concat([invoices_df, new_inv], ignore_index=True)
+                            invoices_df = pd.concat([invoices_df.astype(object), new_inv.astype(object)], ignore_index=True)
                             save_table("invoices", invoices_df)
                             st.session_state["print_preview_inv_id"] = new_id
                             st.success(f"تم حفظ الفاتورة رقم #{inv_no} بنجاح.")
@@ -1585,7 +1588,7 @@ def main():
                             "stock": float(add_qty),
                             "min_stock": float(min_stock),
                         }])
-                        items_df = pd.concat([items_df, new_it], ignore_index=True)
+                        items_df = pd.concat([items_df.astype(object), new_it.astype(object)], ignore_index=True)
                     save_table("items", items_df)
                     st.success("تم تحديث المخزون بنجاح.")
                     st.rerun()
@@ -1852,7 +1855,7 @@ def main():
                     "status": "معتمد",
                     "notes": st_notes.strip(),
                 }])
-                settlements_df = pd.concat([settlements_df, new_s], ignore_index=True)
+                settlements_df = pd.concat([settlements_df.astype(object), new_s.astype(object)], ignore_index=True)
                 save_table("settlements", settlements_df)
                 st.success("تم تسجيل التوريد بنجاح.")
                 st.rerun()
@@ -1947,7 +1950,7 @@ def main():
                     "role": new_r,
                     "courier_id": linked_cid,
                 }])
-                users_df = pd.concat([users_df, new_user_row], ignore_index=True)
+                users_df = pd.concat([users_df.astype(object), new_user_row.astype(object)], ignore_index=True)
                 save_table("users", users_df)
                 st.success("تم إضافة المستخدم بنجاح.")
                 st.rerun()
