@@ -1122,10 +1122,27 @@ def main():
             )
             partner_balance = safe_float(partner_goods_total, 0.0) - safe_float(partner_paid, 0.0)
 
+            dash_sold_id = {}
+            dash_sold_name = {}
+            if not invoices_df.empty:
+                for _, _inv in invoices_df.iterrows():
+                    for _ln in parse_invoice_items(_inv.get("items_json", "[]")):
+                        _q = safe_float(_ln.get("qty"), 0.0)
+                        _lid = str(_ln.get("item_id", "") or "").strip()
+                        _lnm = str(_ln.get("name", "") or "").strip()
+                        if _lid:
+                            dash_sold_id[_lid] = dash_sold_id.get(_lid, 0.0) + _q
+                        if _lnm:
+                            dash_sold_name[_lnm] = dash_sold_name.get(_lnm, 0.0) + _q
+
             inv_sell_value = 0.0
             if not items_df.empty:
                 for _, r in items_df.iterrows():
-                    rem_s = max(0.0, safe_float(r.get("stock"), 0.0))
+                    _iid = str(r.get("id", "") or "").strip()
+                    _inm = str(r.get("name", "") or "").strip()
+                    _tot = safe_float(r.get("stock"), 0.0)
+                    _sld = dash_sold_id.get(_iid, dash_sold_name.get(_inm, 0.0))
+                    rem_s = max(0.0, _tot - _sld)
                     u_price = safe_float(r.get("price"), 0.0)
                     inv_sell_value += rem_s * u_price
 
@@ -1189,15 +1206,25 @@ def main():
             with col_low:
                 st.markdown("#### ⚠️ نواقص المخزون والمنتهي")
                 if not items_df.empty:
-                    low_df = items_df[items_df["stock"].apply(safe_float) <= items_df["min_stock"].apply(safe_float)]
-                    if low_df.empty:
+                    low_rows = []
+                    for _, r in items_df.iterrows():
+                        _iid = str(r.get("id", "") or "").strip()
+                        _inm = str(r.get("name", "") or "").strip()
+                        _tot = safe_float(r.get("stock"), 0.0)
+                        _sld = dash_sold_id.get(_iid, dash_sold_name.get(_inm, 0.0))
+                        _rem = _tot - _sld
+                        _min = safe_float(r.get("min_stock"), 2.0)
+                        if _rem <= _min:
+                            low_rows.append({
+                                "الصنف": _inm,
+                                "الوحدة": str(r.get("unit", "")),
+                                "المتبقي": fmt_num(_rem),
+                                "الحد الأدنى": fmt_num(_min),
+                            })
+                    if not low_rows:
                         st.success("جميع الأصناف متوفرة فوق الحد الأدنى.")
                     else:
-                        st.dataframe(
-                            low_df[["name", "unit", "stock", "min_stock"]],
-                            use_container_width=True,
-                            hide_index=True,
-                        )
+                        st.dataframe(pd.DataFrame(low_rows), use_container_width=True, hide_index=True)
                 else:
                     st.info("لا توجد أصناف مسجلة.")
 
@@ -1315,16 +1342,30 @@ def main():
                     elif not item_rows:
                         st.error("يرجى إدخال كمية أكبر من صفر لصنف واحد على الأقل.")
                     else:
+                        # حساب المباع الحالي لمعرفة المتبقي الفعلي بدقة قبل حفظ الفاتورة
+                        cur_sold_id = {}
+                        cur_sold_name = {}
+                        if not invoices_df.empty:
+                            for _, _inv in invoices_df.iterrows():
+                                for _ln in parse_invoice_items(_inv.get("items_json", "[]")):
+                                    _q = safe_float(_ln.get("qty"), 0.0)
+                                    _lid = str(_ln.get("item_id", "") or "").strip()
+                                    _lnm = str(_ln.get("name", "") or "").strip()
+                                    if _lid:
+                                        cur_sold_id[_lid] = cur_sold_id.get(_lid, 0.0) + _q
+                                    if _lnm:
+                                        cur_sold_name[_lnm] = cur_sold_name.get(_lnm, 0.0) + _q
+
                         stock_ok = True
-                        updated_items = items_df.copy()
                         for line in item_rows:
-                            mask = updated_items["id"].astype(str) == line["item_id"]
-                            avail = safe_float(updated_items.loc[mask, "stock"].iloc[0], 0.0)
+                            mask = items_df["id"].astype(str) == line["item_id"]
+                            tot_in = safe_float(items_df.loc[mask, "stock"].iloc[0], 0.0)
+                            already_sold = cur_sold_id.get(line["item_id"], cur_sold_name.get(line["name"], 0.0))
+                            avail = tot_in - already_sold
                             if line["qty"] > avail:
                                 st.error(f"الكمية المطلوبة للصنف ({line['name']}) أكبر من المتاح في المخزن ({fmt_num(avail)}).")
                                 stock_ok = False
                                 break
-                            updated_items.loc[mask, "stock"] = avail - line["qty"]
 
                         if stock_ok:
                             new_id = f"INV-{uuid.uuid4().hex[:8].upper()}"
@@ -1348,7 +1389,6 @@ def main():
                                 "notes": notes.strip(),
                             }])
                             invoices_df = pd.concat([invoices_df, new_inv], ignore_index=True)
-                            save_table("items", updated_items)
                             save_table("invoices", invoices_df)
                             st.session_state["print_preview_inv_id"] = new_id
                             st.success(f"تم حفظ الفاتورة رقم #{inv_no} بنجاح.")
@@ -1427,17 +1467,8 @@ def main():
                                     st.rerun()
                         with act_c3:
                             if role == "admin":
-                                if st.button("🗑️ حذف الفاتورة وإعادة المخزون", key=f"del_inv_{inv['id']}", use_container_width=True):
-                                    restored_items = items_df.copy()
-                                    for line in lines:
-                                        mask = restored_items["id"].astype(str) == str(line.get("item_id", ""))
-                                        if not mask.any() and line.get("name"):
-                                            mask = restored_items["name"].astype(str).str.strip() == str(line.get("name", "")).strip()
-                                        if mask.any():
-                                            cur_s = safe_float(restored_items.loc[mask, "stock"].iloc[0], 0.0)
-                                            restored_items.loc[mask, "stock"] = cur_s + safe_float(line.get("qty") or 0, 0.0)
+                                if st.button("🗑️ حذف الفاتورة", key=f"del_inv_{inv['id']}", use_container_width=True):
                                     invoices_df = invoices_df.drop(index=idx_row)
-                                    save_table("items", restored_items)
                                     save_table("invoices", invoices_df)
                                     st.success("تم حذف الفاتورة وإعادة الكميات للمخزون.")
                                     st.rerun()
@@ -1523,12 +1554,11 @@ def main():
                     iunit = str(r.get("unit", "برطمان") or "برطمان").strip()
                     raw_cost = safe_float(r.get("cost"), 0.0)
                     raw_price = safe_float(r.get("price"), 0.0)
-                    # إذا كان سعر التكلفة للشريك غير مسجل نستخدم سعر الصنف كبديل تلقائي
                     partner_unit_price = raw_cost if raw_cost > 0 else raw_price
-                    rem_stock = max(0.0, safe_float(r.get("stock"), 0.0))
-                    min_st = safe_float(r.get("min_stock"), 5.0)
+                    total_in = max(0.0, safe_float(r.get("stock"), 0.0))
+                    min_st = safe_float(r.get("min_stock"), 2.0)
                     sold_qty = sold_by_item_id.get(iid, sold_by_item_name.get(iname, 0.0))
-                    total_in = rem_stock + sold_qty
+                    rem_stock = total_in - sold_qty
                     is_out = rem_stock <= 0
                     is_low = (not is_out) and (rem_stock <= min_st)
 
@@ -1537,7 +1567,7 @@ def main():
                     if filter_mode == "out" and not is_out:
                         continue
 
-                    rem_val = rem_stock * partner_unit_price
+                    rem_val = max(0.0, rem_stock) * partner_unit_price
                     if is_out:
                         status_badge = (
                             '<span style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;'
@@ -1599,9 +1629,9 @@ def main():
                 st.markdown(stock_table_html, unsafe_allow_html=True)
 
                 if role in ("admin", "staff"):
-                    with st.expander("✏️ تعديل رصيد أو سعر صنف قائم"):
+                    with st.expander("✏️ تعديل إجمالي الوارد أو سعر صنف قائم"):
                         edit_map = {
-                            str(r["id"]): f"{r['name']} ({r['unit']}) — المتبقي الحالي: {fmt_num(r['stock'])}"
+                            str(r["id"]): f"{r['name']} ({r['unit']}) — إجمالي الوارد: {fmt_num(r['stock'])}"
                             for _, r in items_df.iterrows()
                         }
                         sel_edit_id = st.selectbox(
@@ -1612,8 +1642,8 @@ def main():
                         )
                         cur_row = items_df[items_df["id"].astype(str) == str(sel_edit_id)].iloc[0]
                         ec1, ec2, ec3 = st.columns(3)
-                        new_rem_stock = ec1.number_input(
-                            "المتبقي الفعلي الجديد",
+                        new_total_in = ec1.number_input(
+                            "إجمالي الوارد الجديد",
                             min_value=0.0,
                             value=max(0.0, safe_float(cur_row.get("stock"), 0.0)),
                             step=1.0,
@@ -1629,13 +1659,13 @@ def main():
                         new_min_st = ec3.number_input(
                             "حد التنبيه للنواقص",
                             min_value=0.0,
-                            value=max(0.0, safe_float(cur_row.get("min_stock"), 5.0)),
+                            value=max(0.0, safe_float(cur_row.get("min_stock"), 2.0)),
                             step=1.0,
                             key="edit_min_stock_val",
                         )
                         if st.button("💾 حفظ تعديل الصنف", key="save_edit_stock_btn"):
                             mask_ed = items_df["id"].astype(str) == str(sel_edit_id)
-                            items_df.loc[mask_ed, "stock"] = float(new_rem_stock)
+                            items_df.loc[mask_ed, "stock"] = float(new_total_in)
                             items_df.loc[mask_ed, "cost"] = float(new_unit_cost)
                             items_df.loc[mask_ed, "min_stock"] = float(new_min_st)
                             save_table("items", items_df)
@@ -1645,7 +1675,7 @@ def main():
                 if role == "admin":
                     with st.expander("🗑️ حذف صنف من المخزون"):
                         del_map = {
-                            str(r["id"]): f"{r['name']} ({r['unit']}) — رصيد: {fmt_num(r['stock'])}"
+                            str(r["id"]): f"{r['name']} ({r['unit']}) — وارد: {fmt_num(r['stock'])}"
                             for _, r in items_df.iterrows()
                         }
                         del_iid = st.selectbox("اختر الصنف المراد حذفه", options=list(del_map.keys()), format_func=lambda x: del_map.get(x, ""))
