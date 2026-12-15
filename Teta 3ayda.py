@@ -874,12 +874,8 @@ if st.session_state.nav_tab == "لوحة القيادة والملخص":
             is_prep = normalize_order_status(inv.get("orderStatus")) == "under_prep"
             status_lbl = "🟡 تحت التحضير" if is_prep else "🟢 تم التسليم"
             rc1, rc2, rc3, rc4, rc5, rc6 = st.columns([1.2, 2.2, 1.5, 1.5, 1.5, 2.2])
-            rc1.markdown(f"**{inv['id']}**
-
-{format_date_ddmmyyyy(inv.get('deliveryDate') or inv['date'])}")
-            rc2.markdown(f"**{inv.get('customerName', 'عميل')}**
-
-{cour['name'] if cour else '-'}")
+            rc1.markdown(f"**{inv['id']}**\n\n\n\n{format_date_ddmmyyyy(inv.get('deliveryDate') or inv['date'])}")
+            rc2.markdown(f"**{inv.get('customerName', 'عميل')}**\n\n\n\n{cour['name'] if cour else '-'}")
             rc3.markdown(status_lbl)
             rc4.markdown(f"للشريك: **{format_money(inv.get('netGoodsTotal', 0))}**")
             rc5.markdown(f"ربحك: **+{format_money(inv.get('deliveryProfit', 0))}**")
@@ -1157,18 +1153,10 @@ elif st.session_state.nav_tab == "سجل الفواتير والمبيعات":
 
             with st.container(border=True):
                 c1, c2, c3, c4, c5 = st.columns([1.4, 2.2, 1.5, 2.2, 2.5])
-                c1.markdown(f"**{inv['id']}**
-
-تسليم: {format_date_ddmmyyyy(inv.get('deliveryDate') or inv['date'])}")
-                c2.markdown(f"**{inv.get('customerName', 'عميل')}**
-
-المندوب: {cour['name'] if cour else '-'}")
-                c3.markdown(f"{st_lbl}
-
-{pay_lbl}")
-                c4.markdown(f"للشريك: **{format_money(inv.get('netGoodsTotal', 0))}**
-
-ربحك بالتوصيل: **+{format_money(inv.get('deliveryProfit', 0))}**")
+                c1.markdown(f"**{inv['id']}**\n\n\n\nتسليم: {format_date_ddmmyyyy(inv.get('deliveryDate') or inv['date'])}")
+                c2.markdown(f"**{inv.get('customerName', 'عميل')}**\n\n\n\nالمندوب: {cour['name'] if cour else '-'}")
+                c3.markdown(f"{st_lbl}\n\n\n\n{pay_lbl}")
+                c4.markdown(f"للشريك: **{format_money(inv.get('netGoodsTotal', 0))}**\n\n\n\nربحك بالتوصيل: **+{format_money(inv.get('deliveryProfit', 0))}**")
                 with c5:
                     ac1, ac2, ac3, ac4 = st.columns(4)
                     if is_prep:
