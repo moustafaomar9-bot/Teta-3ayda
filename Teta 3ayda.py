@@ -1113,7 +1113,7 @@ def main():
                 if not settlements_df.empty
                 else 0.0
             )
-            partner_balance = partner_goods_total - partner_paid
+            partner_balance = safe_float(partner_goods_total, 0.0) - safe_float(partner_paid, 0.0)
 
             inv_sell_value = 0.0
             if not items_df.empty:
@@ -1216,7 +1216,7 @@ def main():
                 if not settlements_df.empty
                 else 0.0
             )
-            partner_rem = partner_goods_total - partner_paid
+            partner_rem = safe_float(partner_goods_total, 0.0) - safe_float(partner_paid, 0.0)
 
             k1, k2, k3 = st.columns(3)
             k1.metric("إجمالي صافي مبيعات البضاعة", fmt_money(partner_goods_total))
