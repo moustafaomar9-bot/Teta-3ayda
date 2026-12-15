@@ -203,10 +203,6 @@ def today_iso() -> str:
     return date.today().isoformat()
 
 
-def offset_date_iso(days_offset: int) -> str:
-    return (date.today() + timedelta(days=days_offset)).isoformat()
-
-
 def fmt_date_ddmmyyyy(iso_str: str) -> str:
     if not iso_str:
         return "-"
@@ -235,6 +231,19 @@ def normalize_payment_type(raw_pay) -> str:
     if s in ("credit", "deferred", "آجل", "اجل", "ذمم"):
         return "credit"
     return "cash"
+
+
+def _prepare_cart_items(raw_items: list) -> list:
+    prepared = []
+    for item in raw_items or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        row["line_id"] = str(row.get("line_id") or uid("LINE"))
+        row["qty"] = max(1, to_int(row.get("qty"), 1))
+        row["sellPrice"] = max(0, to_int(row.get("sellPrice"), 0))
+        prepared.append(row)
+    return prepared
 
 
 # =========================================================
@@ -422,6 +431,7 @@ def parse_items_json(items_json_str) -> list:
             0,
         )
         res.append({
+            "line_id": str(line.get("line_id") or uid("LINE")),
             "productId": pid or name,
             "name": name,
             "unit": unit,
@@ -486,7 +496,6 @@ def sheets_to_app_data(raw: dict) -> dict:
                 "notes": str(r.get("notes") or "").strip(),
             })
 
-    # إذا كانت هناك أصناف برصيد في شيت items ولكن جدول supply_vouchers فارغ تماماً (ترحيل تلقائي لمرة واحدة)
     if products and not supply_vouchers and any(p.get("_legacyStock", 0) > 0 for p in products):
         for p in products:
             st_q = to_int(p.get("_legacyStock"), 0)
@@ -717,6 +726,7 @@ def save_invoices_only(invoices: list, couriers: list):
         inv_no = digits if digits else inv_code
         sheet_items = [
             {
+                "line_id": it.get("line_id") or uid("LINE"),
                 "item_id": it.get("productId", ""),
                 "productId": it.get("productId", ""),
                 "name": it.get("name", ""),
@@ -796,8 +806,8 @@ def save_users_only(users: list):
 
 def save_full_app_data(data: dict):
     save_settings_only(data["settings"])
-    save_products_only(data["products"], data["supplyVouchers"])
     save_supply_vouchers_only(data["supplyVouchers"])
+    save_products_only(data["products"], data["supplyVouchers"])
     save_couriers_only(data["couriers"])
     save_customers_only(data["customers"])
     save_invoices_only(data["invoices"], data["couriers"])
@@ -815,7 +825,7 @@ def load_app_data() -> dict:
 
 
 # =========================================================
-# 3. دوال الحسابات والمنطق التجاري (مطابقة تماماً لنسخة HTML)
+# 3. دوال الحسابات والمنطق التجاري
 # =========================================================
 def next_invoice_code(invoices: list) -> str:
     max_seq = 1000
@@ -1065,6 +1075,7 @@ def normalize_imported_data(parsed: dict, base_settings: dict = None) -> dict:
         for it in raw_items:
             if isinstance(it, dict):
                 norm_items.append({
+                    "line_id": str(it.get("line_id") or uid("LINE")),
                     "productId": str(it.get("productId") or it.get("item_id") or ""),
                     "name": str(it.get("name") or "صنف"),
                     "unit": str(it.get("unit") or "وحدة"),
@@ -1301,7 +1312,15 @@ def build_export_payload(data: dict) -> dict:
         "couriers": data["couriers"],
         "customers": data["customers"],
         "invoices": [
-            {k: v for k, v in inv.items() if not k.startswith("_")}
+            {
+                k: (
+                    [{ik: iv for ik, iv in line.items() if ik != "line_id"} for line in v]
+                    if k == "items" and isinstance(v, list)
+                    else v
+                )
+                for k, v in inv.items()
+                if not k.startswith("_")
+            }
             for inv in data["invoices"]
         ],
         "partnerSettlements": data["partnerSettlements"],
@@ -1310,7 +1329,24 @@ def build_export_payload(data: dict) -> dict:
 
 
 def main():
-    data = load_app_data()
+    try:
+        data = load_app_data()
+    except Exception as ex:
+        st.markdown(
+            """
+            <div class="brand-header">
+                <h1>🫙 نظام إدارة توزيع ومبيعات المخللات</h1>
+                <p>تعذر تحميل البيانات من Google Sheets</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.error(f"حدث خطأ أثناء الاتصال أو قراءة البيانات: {ex}")
+        if st.button("🔄 إعادة المحاولة وتفريغ الكاش", use_container_width=True):
+            st.cache_data.clear()
+            st.rerun()
+        return
+
     cfg = data["settings"]
 
     if "auth_user" not in st.session_state:
@@ -1320,7 +1356,6 @@ def main():
     user = st.session_state["auth_user"]
     role = user.get("role", "staff")
 
-    # تحديد الشاشات المسموحة حسب الدور (نفس شاشات Teta 3ayda-- بالكامل للمدير)
     if role == "admin":
         nav_items = [
             ("dashboard", "📊 لوحة القيادة والملخص"),
@@ -1345,7 +1380,7 @@ def main():
             ("accounting", "⚖️ التوريد وتصفية الشريك والمناديب"),
             ("reports", "📈 التقارير الشاملة والتصدير"),
         ]
-    else:  # courier
+    else:
         nav_items = [
             ("courier_portal", "🚚 أوردراتي وعهدتي"),
         ]
@@ -1356,6 +1391,7 @@ def main():
         st.session_state["active_nav"] = allowed_keys[0]
 
     st.session_state.setdefault("pos_cart", [])
+    st.session_state["pos_cart"] = _prepare_cart_items(st.session_state["pos_cart"])
     st.session_state.setdefault("editing_invoice_id", None)
     st.session_state.setdefault("print_doc_html", None)
     st.session_state.setdefault("print_doc_title", "")
@@ -1430,7 +1466,6 @@ def main():
             unsafe_allow_html=True,
         )
 
-    # ترويسة وأزرار سريعة علوية
     top_l, top_r = st.columns([3, 1.4])
     with top_l:
         st.markdown(
@@ -1449,6 +1484,7 @@ def main():
                 if st.button("➕ فاتورة بيع جديدة", key="top_new_inv", use_container_width=True):
                     st.session_state["editing_invoice_id"] = None
                     st.session_state["pos_cart"] = []
+                    st.session_state.pop("pos_last_cour_id", None)
                     st.session_state["active_nav"] = "pos"
                     st.rerun()
             with q2:
@@ -1456,7 +1492,6 @@ def main():
                     st.session_state["active_nav"] = "inventory"
                     st.rerun()
 
-    # نافذة معاينة المستندات للطباعة
     if st.session_state.get("print_doc_html"):
         with st.container(border=True):
             st.markdown(f"### 🖨️ {st.session_state.get('print_doc_title', 'معاينة المستند قبل الطباعة')}")
@@ -1627,6 +1662,7 @@ def main():
                 if st.button("إلغاء التعديل", key="cancel_edit_inv_btn", use_container_width=True):
                     st.session_state["editing_invoice_id"] = None
                     st.session_state["pos_cart"] = []
+                    st.session_state.pop("pos_last_cour_id", None)
                     st.rerun()
 
         pos_l, pos_r = st.columns([2.1, 1])
@@ -1667,6 +1703,15 @@ def main():
                 format_func=lambda k: "-- بدون مندوب --" if k == "" else cour_map[k]["name"],
                 key="pos_cour_select",
             )
+
+            if not editing_inv and st.session_state.get("pos_last_cour_id") != sel_cour_id:
+                st.session_state["pos_last_cour_id"] = sel_cour_id
+                if sel_cour_id in cour_map:
+                    st.session_state["pos_dfee_in"] = max(0, to_int(cour_map[sel_cour_id].get("defaultClientFee"), 0))
+                    st.session_state["pos_cwage_in"] = max(0, to_int(cour_map[sel_cour_id].get("rateVal"), 0))
+                else:
+                    st.session_state["pos_dfee_in"] = 0
+                    st.session_state["pos_cwage_in"] = 0
 
             def_cname = editing_inv.get("customerName", "") if editing_inv else (cust_map[sel_cust_id]["name"] if sel_cust_id in cust_map else "")
             def_cphone = editing_inv.get("customerPhone", "") if editing_inv else (cust_map[sel_cust_id].get("phone", "") if sel_cust_id in cust_map else "")
@@ -1736,6 +1781,7 @@ def main():
                                 existing_line["sellPrice"] = to_int(add_price)
                             else:
                                 st.session_state["pos_cart"].append({
+                                    "line_id": uid("LINE"),
                                     "productId": prod_map[sel_pid]["id"],
                                     "name": prod_map[sel_pid]["name"],
                                     "unit": prod_map[sel_pid]["unit"],
@@ -1749,23 +1795,24 @@ def main():
             if not cart:
                 st.info("لم يتم إضافة أصناف للفاتورة بعد.")
             else:
-                for idx_c, item in enumerate(list(cart)):
+                for item in list(cart):
+                    lid = item["line_id"]
                     cc1, cc2, cc3, cc4, cc5 = st.columns([2.8, 1, 1.2, 1.3, 0.7])
                     cc1.write(f"**{item['name']}** ({item['unit']})")
-                    new_q = cc2.number_input("الكمية", min_value=1, value=to_int(item["qty"], 1), step=1, key=f"cart_q_{idx_c}_{item['productId']}")
-                    new_p = cc3.number_input("السعر", min_value=0, value=to_int(item["sellPrice"], 0), step=1, key=f"cart_p_{idx_c}_{item['productId']}")
+                    new_q = cc2.number_input("الكمية", min_value=1, value=to_int(item["qty"], 1), step=1, key=f"cart_q_{lid}")
+                    new_p = cc3.number_input("السعر", min_value=0, value=to_int(item["sellPrice"], 0), step=1, key=f"cart_p_{lid}")
                     cc4.write(f"**{fmt_money(to_int(new_q) * to_int(new_p))}**")
                     with cc5:
-                        if st.button("🗑️", key=f"cart_del_{idx_c}"):
-                            st.session_state["pos_cart"].pop(idx_c)
+                        if st.button("🗑️", key=f"cart_del_{lid}"):
+                            st.session_state["pos_cart"] = [x for x in st.session_state["pos_cart"] if x["line_id"] != lid]
                             st.rerun()
 
                     avail_item = get_product_stock_info(data, item["productId"], edit_id)["remaining"]
                     if to_int(new_q) > avail_item:
                         st.warning(f"الحد الأقصى المتاح للصنف ({item['name']}) هو {avail_item}.")
                     else:
-                        cart[idx_c]["qty"] = to_int(new_q)
-                        cart[idx_c]["sellPrice"] = to_int(new_p)
+                        item["qty"] = to_int(new_q)
+                        item["sellPrice"] = to_int(new_p)
 
             notes_val = st.text_input(
                 "ملاحظات على الفاتورة (اختياري)",
@@ -1787,9 +1834,12 @@ def main():
                 else (to_int(cour_map[sel_cour_id].get("rateVal"), 0) if sel_cour_id in cour_map else 0)
             )
 
+            st.session_state.setdefault("pos_dfee_in", def_dfee)
+            st.session_state.setdefault("pos_cwage_in", def_cwage)
+
             discount_val = st.number_input("خصم للعميل (ج.م) — يُخصم من البضاعة", min_value=0, value=def_disc, step=1, key="pos_disc_in")
-            delivery_fee_val = st.number_input("توصيل للعميل (فاتورة)", min_value=0, value=def_dfee, step=1, key="pos_dfee_in")
-            courier_wage_val = st.number_input("أجرة المندوب الفعلية", min_value=0, value=def_cwage, step=1, key="pos_cwage_in")
+            delivery_fee_val = st.number_input("توصيل للعميل (فاتورة)", min_value=0, step=1, key="pos_dfee_in")
+            courier_wage_val = st.number_input("أجرة المندوب الفعلية", min_value=0, step=1, key="pos_cwage_in")
 
             goods_subtotal = sum(to_int(x["qty"]) * to_int(x["sellPrice"]) for x in st.session_state["pos_cart"])
             applied_discount = min(goods_subtotal, to_int(discount_val))
@@ -1853,6 +1903,7 @@ def main():
                         save_invoices_only(data["invoices"], data["couriers"])
                         st.session_state["editing_invoice_id"] = None
                         st.session_state["pos_cart"] = []
+                        st.session_state.pop("pos_last_cour_id", None)
                         st.session_state["print_doc_title"] = f"معاينة وطباعة الفاتورة ({record['id']})"
                         st.session_state["print_doc_html"] = render_invoice_html(data, record)
                         st.success(f"تم حفظ الفاتورة {record['id']} في Google Sheets بنجاح!")
@@ -1916,7 +1967,10 @@ def main():
                     with b1:
                         if st.button("✏️ تعديل", key=f"ed_inv_{inv['id']}", use_container_width=True):
                             st.session_state["editing_invoice_id"] = inv["id"]
-                            st.session_state["pos_cart"] = [dict(x) for x in inv.get("items", [])]
+                            st.session_state["pos_cart"] = _prepare_cart_items(inv.get("items", []))
+                            st.session_state["pos_dfee_in"] = to_int(inv.get("deliveryFee"), 0)
+                            st.session_state["pos_cwage_in"] = to_int(inv.get("courierWage"), 0)
+                            st.session_state["pos_last_cour_id"] = inv.get("courierId", "")
                             st.session_state["active_nav"] = "pos"
                             st.rerun()
                     with b2:
@@ -2185,4 +2239,403 @@ def main():
                 tot_cash_col += st_c["cashCollected"]
                 tot_wages += st_c["wageEarned"]
                 tot_net_rem += st_c["periodNetRemit"]
-                tot_prep_cnt += s
+                tot_prep_cnt += st_c["preparingCount"]
+                tot_prep_val += st_c["preparingTotalValue"]
+                c_summary_rows.append({
+                    "اسم المندوب": c["name"],
+                    "مُسلم (الفترة)": st_c["orderCount"],
+                    "تحت التحضير": f"{st_c['preparingCount']} ({fmt_money(st_c['preparingTotalValue'])})" if st_c["preparingCount"] > 0 else "0",
+                    "النقدية المحصلة (المُسلم)": fmt_money(st_c["cashCollected"]),
+                    "أجرة المندوب": f"-{fmt_money(st_c['wageEarned'])}",
+                    "الصافي المطلوب للفترة": fmt_money(st_c["periodNetRemit"]),
+                    "إجمالي المتبقي التراكمي": fmt_money(st_c["remainingToRemit"]),
+                })
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("أوردرات مُسلمة (للتوريد)", f"{tot_deliv_cnt} أوردر", f"تحصيل نقدي: {fmt_money(tot_cash_col)}")
+            m2.metric("أجرة المندوب المستحقة", fmt_money(tot_wages))
+            m3.metric("صافي المطلوب توريده من المندوب", fmt_money(tot_net_rem))
+            m4.metric("أوردرات تحت التحضير (مُعلقة)", f"{tot_prep_cnt} أوردر", f"قيمة مؤجلة: {fmt_money(tot_prep_val)}")
+
+            if c_summary_rows:
+                st.dataframe(pd.DataFrame(c_summary_rows), use_container_width=True, hide_index=True)
+
+            with st.expander("➕ تسجيل توريد عهدة نقدية من مندوب"):
+                with st.form("form_add_courier_settle", clear_on_submit=True):
+                    if not data["couriers"]:
+                        st.info("أضف مندوباً أولاً.")
+                        st.form_submit_button("حفظ التوريد", disabled=True, use_container_width=True)
+                    else:
+                        cs1, cs2, cs3 = st.columns(3)
+                        cs_cid = cs1.selectbox("المندوب *", options=[c["id"] for c in data["couriers"]], format_func=lambda cid: f"{c_names[cid]} (متبقي: {fmt_money(get_courier_stats(data, cid)['remainingToRemit'])})")
+                        cs_amt = cs2.number_input("المبلغ المورد (ج.م) *", min_value=1, value=max(1, get_courier_stats(data, cs_cid)["remainingToRemit"]), step=1)
+                        cs_dt = cs3.date_input("تاريخ التوريد", value=date.today())
+                        cb1, cb2 = st.columns(2)
+                        cs_meth = cb1.selectbox("طريقة التوريد", ["نقدي (كاش)", "انستاباي / تحويل بنكي", "فودافون كاش"])
+                        cs_nt = cb2.text_input("ملاحظات")
+                        if st.form_submit_button("تأكيد توريد العهدة", use_container_width=True):
+                            data["settlements"].append({
+                                "id": uid("CS"),
+                                "courierId": cs_cid,
+                                "date": cs_dt.isoformat(),
+                                "amount": to_int(cs_amt),
+                                "method": cs_meth,
+                                "status": "completed",
+                                "notes": cs_nt.strip(),
+                            })
+                            save_settlements_only(data["partnerSettlements"], data["settlements"], data["couriers"], cfg.get("partnerName", "الشريك"))
+                            st.success("تم تسجيل توريد العهدة من المندوب.")
+                            st.rerun()
+
+            if data["settlements"]:
+                st.markdown("#### سجل توريدات العهد المسجلة للمناديب")
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "المعرف": s["id"],
+                            "التاريخ": fmt_date_ddmmyyyy(s.get("date")),
+                            "المندوب": c_names.get(s.get("courierId"), "مندوب"),
+                            "المبلغ المورد": fmt_money(s.get("amount")),
+                            "طريقة التوريد": s.get("method"),
+                            "ملاحظات": s.get("notes") or "-",
+                        }
+                        for s in reversed(data["settlements"])
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            period_orders = []
+            for inv in data["invoices"]:
+                if sel_cf and inv.get("courierId") != sel_cf:
+                    continue
+                dd = inv.get("deliveryDate") or inv.get("date") or ""
+                if d_from_str and dd < d_from_str:
+                    continue
+                if d_to_str and dd > d_to_str:
+                    continue
+                ost = normalize_order_status(inv.get("orderStatus"))
+                if st_filt != "all" and ost != st_filt:
+                    continue
+                period_orders.append(inv)
+
+            if period_orders:
+                st.markdown("#### تفصيل أوردرات المناديب حسب الفلتر المحدد")
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "رقم الفاتورة": inv["id"],
+                            "تاريخ التسليم": fmt_date_ddmmyyyy(inv.get("deliveryDate") or inv.get("date")),
+                            "المندوب": c_names.get(inv.get("courierId"), "-"),
+                            "العميل": inv.get("customerName") or "عميل",
+                            "الحالة": "تحت التحضير" if normalize_order_status(inv.get("orderStatus")) == "under_prep" else "تم التسليم",
+                            "الدفع": "نقدي" if inv.get("paymentType") == "cash" else "آجل",
+                            "إجمالي الفاتورة": fmt_money(inv.get("grandTotal", 0)),
+                            "أجرة المندوب": "معلق" if normalize_order_status(inv.get("orderStatus")) == "under_prep" else fmt_money(inv.get("courierWage", 0)),
+                            "صافي التوريد للإدارة": "لم يُسلم بعد" if normalize_order_status(inv.get("orderStatus")) == "under_prep" else (fmt_money(to_int(inv.get("grandTotal")) - to_int(inv.get("courierWage"))) if inv.get("paymentType") == "cash" else fmt_money(0)),
+                        }
+                        for inv in period_orders
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+    # =========================================================
+    # 6. المناديب والعملاء
+    # =========================================================
+    elif active_nav == "people":
+        col_c, col_cu = st.columns(2)
+
+        with col_c:
+            st.subheader("🚚 إدارة المناديب")
+            with st.form("form_add_courier", clear_on_submit=True):
+                cn = st.text_input("اسم المندوب *")
+                cp = st.text_input("رقم الهاتف")
+                ca1, ca2, ca3 = st.columns(3)
+                crt = ca1.selectbox("نظام الأجرة", ["fixed", "percent", "manual"], format_func=lambda x: {"fixed": "أجرة ثابتة", "percent": "نسبة %", "manual": "متغير"}[x])
+                crv = ca2.number_input("الأجرة الافتراضية", min_value=0, value=25, step=1)
+                cdf = ca3.number_input("رسوم توصيل العميل", min_value=0, value=45, step=1)
+                if st.form_submit_button("إضافة مندوب", use_container_width=True):
+                    if cn.strip():
+                        data["couriers"].append({
+                            "id": uid("COUR"),
+                            "name": cn.strip(),
+                            "phone": cp.strip(),
+                            "active": "yes",
+                            "rateType": crt,
+                            "rateVal": to_int(crv),
+                            "defaultClientFee": to_int(cdf),
+                        })
+                        save_couriers_only(data["couriers"])
+                        st.success("تم إضافة المندوب.")
+                        st.rerun()
+
+            if data["couriers"]:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "الاسم": c["name"],
+                            "الهاتف": c.get("phone") or "-",
+                            "نظام الحساب": f"ثابت {fmt_money(c.get('rateVal', 0))}" if c.get("rateType") == "fixed" else (f"نسبة {c.get('rateVal', 0)}%" if c.get("rateType") == "percent" else "متغير"),
+                            "توصيل العميل": fmt_money(c.get("defaultClientFee", 0)),
+                        }
+                        for c in data["couriers"]
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+        with col_cu:
+            st.subheader("🏪 إدارة العملاء (المطاعم والمحلات)")
+            with st.form("form_add_customer", clear_on_submit=True):
+                cun = st.text_input("اسم العميل / المحل / المطعم *")
+                cua1, cua2 = st.columns(2)
+                cup = cua1.text_input("رقم الهاتف")
+                cua = cua2.text_input("المنطقة")
+                cuad = st.text_input("العنوان بالتفصيل")
+                if st.form_submit_button("إضافة عميل", use_container_width=True):
+                    if cun.strip():
+                        data["customers"].append({
+                            "id": uid("CUST"),
+                            "name": cun.strip(),
+                            "phone": cup.strip(),
+                            "area": cua.strip(),
+                            "address": cuad.strip(),
+                        })
+                        save_customers_only(data["customers"])
+                        st.success("تم إضافة العميل.")
+                        st.rerun()
+
+            if data["customers"]:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "العميل / المحل": cu["name"],
+                            "المنطقة": cu.get("area") or "-",
+                            "الهاتف": cu.get("phone") or "-",
+                            "مديونية الآجل": fmt_money(sum(
+                                to_int(inv.get("grandTotal"))
+                                for inv in data["invoices"]
+                                if inv.get("customerId") == cu["id"] and inv.get("paymentType") == "credit"
+                            )),
+                        }
+                        for cu in data["customers"]
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+    # =========================================================
+    # 7. التقارير الشاملة والتصدير
+    # =========================================================
+    elif active_nav == "reports":
+        st.subheader("التقارير الشاملة والتصدير")
+        rf1, rf2, rf3 = st.columns([1.5, 1.5, 2])
+        u_rf = rf1.checkbox("تحديد (من تاريخ)", value=False, key="rep_u_from")
+        d_rf = rf1.date_input("من تاريخ", value=date.today(), key="rep_d_from") if u_rf else None
+        u_rt = rf2.checkbox("تحديد (إلى تاريخ)", value=False, key="rep_u_to")
+        d_rt = rf2.date_input("إلى تاريخ", value=date.today(), key="rep_d_to") if u_rt else None
+
+        f_str = d_rf.isoformat() if d_rf else ""
+        t_str = d_rt.isoformat() if d_rt else ""
+        rep_invs = [
+            inv for inv in data["invoices"]
+            if (not f_str or (inv.get("date") or "") >= f_str)
+            and (not t_str or (inv.get("date") or "") <= t_str)
+        ]
+
+        rep_net_sales = sum(to_int(i.get("netGoodsTotal"), 0) for i in rep_invs)
+        rep_deliv_rev = sum(to_int(i.get("deliveryFee"), 0) for i in rep_invs)
+        rep_cour_wage = sum(to_int(i.get("courierWage") if i.get("courierWage") is not None else i.get("deliveryFee"), 0) for i in rep_invs)
+        rep_profit = sum(to_int(i.get("deliveryProfit"), 0) for i in rep_invs)
+
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("صافي مبيعات البضاعة (للشريك)", fmt_money(rep_net_sales))
+        r2.metric("رسوم التوصيل المحصلة من العملاء", fmt_money(rep_deliv_rev))
+        r3.metric("أجور المناديب الفعلية", fmt_money(rep_cour_wage))
+        r4.metric("صافي ربحك (هامش التوصيل)", fmt_money(rep_profit))
+
+        rep_item_rows = []
+        for p in data["products"]:
+            st_i = get_product_stock_info(data, p["id"])
+            sold_p = 0
+            rev_p = 0
+            for inv in rep_invs:
+                for it in inv.get("items", []):
+                    if it.get("productId") == p["id"] or it.get("name") == p["name"]:
+                        q = to_int(it.get("qty"))
+                        sp = to_int(it.get("sellPrice"))
+                        sold_p += q
+                        rev_p += q * sp
+            rep_item_rows.append({
+                "الصنف": p["name"],
+                "الوحدة": p["unit"],
+                "إجمالي الوارد": st_i["totalIn"],
+                "المباع (الفترة)": sold_p,
+                "المتبقي الحالي": st_i["remaining"],
+                "سعر الوحدة": fmt_money(p["sellPrice"]),
+                "قيمة المباع (للشريك)": fmt_money(rev_p),
+                "قيمة المتبقي بالمخزن": fmt_money(max(0, st_i["remaining"]) * to_int(p["sellPrice"])),
+            })
+
+        rep_df = pd.DataFrame(rep_item_rows)
+        st.dataframe(rep_df, use_container_width=True, hide_index=True)
+
+        with rf3:
+            st.markdown("<br>", unsafe_allow_html=True)
+            csv_bytes = rep_df.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="📊 تصدير Excel / CSV",
+                data=csv_bytes,
+                file_name=f"تقرير_مبيعات_ومخزون_المخللات_{today_iso()}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+    # =========================================================
+    # 8. الإعدادات والمستخدمون والنسخ الاحتياطي (Admin)
+    # =========================================================
+    elif active_nav == "settings":
+        st.subheader("الإعدادات والنسخ الاحتياطي وحسابات المستخدمين")
+        sc1, sc2 = st.columns(2)
+
+        with sc1:
+            with st.form("form_settings"):
+                st.markdown("#### إعدادات المشروع ونموذج الشراكة")
+                pn = st.text_input("اسم المشروع / العلامة التجارية", value=cfg.get("projectName", ""))
+                pp = st.text_input("رقم هاتف المشروع", value=cfg.get("projectPhone", ""))
+                ptn = st.text_input("اسم الشريك المورد", value=cfg.get("partnerName", ""))
+                pa = st.text_input("عنوان المشروع / المخزن", value=cfg.get("projectAddress", ""))
+                if st.form_submit_button("حفظ الإعدادات", use_container_width=True):
+                    data["settings"] = {
+                        "projectName": pn.strip() or "البركة للمخللات",
+                        "projectPhone": pp.strip(),
+                        "partnerName": ptn.strip() or "الشريك المورد",
+                        "projectAddress": pa.strip(),
+                    }
+                    save_settings_only(data["settings"])
+                    st.success("تم حفظ الإعدادات في Google Sheets بنجاح.")
+                    st.rerun()
+
+        with sc2:
+            st.markdown("#### النسخ الاحتياطي وإدارة البيانات")
+            st.download_button(
+                label="📥 تصدير نسخة احتياطية JSON",
+                data=json.dumps(build_export_payload(data), ensure_ascii=False, indent=2),
+                file_name=f"نسخة_احتياطية_مشروع_المخللات_{today_iso()}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+            up_file = st.file_uploader("استيراد نسخة احتياطية JSON", type=["json"], key="set_import_json")
+            if up_file is not None and st.button("استيراد الآن إلى Google Sheets", key="set_apply_import", use_container_width=True):
+                try:
+                    raw_str = up_file.getvalue().decode("utf-8-sig")
+                    imported = normalize_imported_data(json.loads(raw_str), cfg)
+                    st.session_state["pos_cart"] = []
+                    st.session_state["editing_invoice_id"] = None
+                    save_full_app_data(imported)
+                    st.success("تم استعادة النسخة الاحتياطية إلى Google Sheets بنجاح!")
+                    st.rerun()
+                except Exception as ex:
+                    st.error(f"خطأ أثناء قراءة الملف: {ex}")
+
+            st.markdown("---")
+            if st.button("🗑️ تصفير كافة البيانات في Google Sheets", key="clear_all_btn", use_container_width=True):
+                empty_data = {
+                    "settings": data["settings"],
+                    "products": [],
+                    "supplyVouchers": [],
+                    "couriers": [],
+                    "customers": [],
+                    "invoices": [],
+                    "partnerSettlements": [],
+                    "settlements": [],
+                }
+                st.session_state["pos_cart"] = []
+                st.session_state["editing_invoice_id"] = None
+                save_full_app_data(empty_data)
+                st.success("تم تصفير كافة البيانات.")
+                st.rerun()
+
+        st.divider()
+        st.subheader("👥 إدارة حسابات وصلاحيات المستخدمين (Google Sheets)")
+        with st.form("add_user_form", clear_on_submit=True):
+            u1, u2, u3, u4 = st.columns(4)
+            new_u = u1.text_input("اسم المستخدم *")
+            new_p = u2.text_input("كلمة المرور *")
+            new_n = u3.text_input("الاسم الظاهر *")
+            new_r = u4.selectbox("الصلاحية", options=list(ROLE_LABELS.keys()), format_func=lambda x: ROLE_LABELS[x])
+
+            c_map = {"": "غير مرتبط بمندوب"}
+            for c in data["couriers"]:
+                c_map[c["id"]] = c["name"]
+            linked_cid = st.selectbox("ربط بحساب مندوب (في حالة دور المندوب)", options=list(c_map.keys()), format_func=lambda x: c_map.get(x, ""))
+            if st.form_submit_button("إضافة مستخدم", use_container_width=True):
+                if new_u.strip() and new_p.strip():
+                    data["users"].append({
+                        "username": new_u.strip(),
+                        "password": new_p.strip(),
+                        "name": new_n.strip() or new_u.strip(),
+                        "role": new_r,
+                        "courier_id": linked_cid,
+                    })
+                    save_users_only(data["users"])
+                    st.success("تم إضافة المستخدم بنجاح.")
+                    st.rerun()
+
+        if data["users"]:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "اسم المستخدم": u["username"],
+                        "الاسم الظاهر": u["name"],
+                        "الصلاحية": ROLE_LABELS.get(u["role"], u["role"]),
+                        "المندوب المرتبط": u.get("courier_id") or "-",
+                    }
+                    for u in data["users"]
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    # =========================================================
+    # 9. بوابة المندوب (Courier)
+    # =========================================================
+    elif active_nav == "courier_portal":
+        st.subheader(f"🚚 أوردراتي وعهدتي — {user['name']}")
+        cid = str(user.get("courier_id", "")).strip()
+        if not cid:
+            st.warning("هذا الحساب غير مرتبط بمندوب محدد. تواصل مع الإدارة لربط الحساب.")
+        else:
+            st_c = get_courier_stats(data, cid)
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("تحصيل أوردراتي المُسلمة", fmt_money(st_c["cashCollected"]))
+            c2.metric("أجرتي المستحقة", fmt_money(st_c["wageEarned"]))
+            c3.metric("صافي التوريد المستحق", fmt_money(st_c["periodNetRemit"]))
+            c4.metric("المورد فعلياً / المتبقي", f"{fmt_money(st_c['remitted'])} / {fmt_money(st_c['remainingToRemit'])}")
+
+            my_invs = [i for i in reversed(data["invoices"]) if i.get("courierId") == cid]
+            if not my_invs:
+                st.info("لا توجد أوردرات مسجلة لك حتى الآن.")
+            else:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "رقم الفاتورة": i["id"],
+                            "العميل": i.get("customerName") or "-",
+                            "الهاتف": i.get("customerPhone") or "-",
+                            "تاريخ التسليم": fmt_date_ddmmyyyy(i.get("deliveryDate") or i.get("date")),
+                            "الحالة": "تحت التحضير" if normalize_order_status(i.get("orderStatus")) == "under_prep" else "تم التسليم",
+                            "المطلوب تحصيله": fmt_money(i.get("grandTotal", 0)),
+                            "ملاحظات": i.get("notes") or "-",
+                        }
+                        for i in my_invs
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+
+if __name__ == "__main__":
+    main()
