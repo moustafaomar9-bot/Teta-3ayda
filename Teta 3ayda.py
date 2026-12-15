@@ -449,13 +449,32 @@ def parse_invoice_items(items_json_str) -> list:
     return normalized
 
 
+def get_item_price_map(items_df: pd.DataFrame) -> dict:
+    price_map = {}
+    if items_df is not None and not items_df.empty:
+        for _, r in items_df.iterrows():
+            p_val = safe_float(r.get("price") if r.get("price") not in (None, "") else r.get("cost"), 0.0)
+            iid = str(r.get("id", "") or "").strip()
+            inm = str(r.get("name", "") or "").strip()
+            if iid:
+                price_map[iid] = p_val
+            if inm:
+                price_map[inm] = p_val
+    return price_map
+
+
 def compute_invoice_metrics(inv_row: pd.Series, items_df: pd.DataFrame) -> dict:
     cost_map = {}
+    price_map = get_item_price_map(items_df)
     if items_df is not None and not items_df.empty:
         for _, r in items_df.iterrows():
             cost_val = safe_float(r.get("cost") or r.get("price") or 0, 0.0)
-            cost_map[str(r.get("id", ""))] = cost_val
-            cost_map[str(r.get("name", ""))] = cost_val
+            iid = str(r.get("id", "") or "").strip()
+            inm = str(r.get("name", "") or "").strip()
+            if iid:
+                cost_map[iid] = cost_val
+            if inm:
+                cost_map[inm] = cost_val
 
     lines = parse_invoice_items(inv_row.get("items_json", "[]"))
     goods_subtotal = 0.0
@@ -463,9 +482,12 @@ def compute_invoice_metrics(inv_row: pd.Series, items_df: pd.DataFrame) -> dict:
 
     for line in lines:
         qty = safe_float(line.get("qty") or 0, 0.0)
-        price = safe_float(line.get("price") or 0, 0.0)
+        lid = str(line.get("item_id", "") or "").strip()
+        lnm = str(line.get("name", "") or "").strip()
+        raw_p = safe_float(line.get("price"), 0.0)
+        price = raw_p if raw_p > 0 else price_map.get(lid, price_map.get(lnm, 0.0))
         line_cost = safe_float(
-            line.get("cost") if line.get("cost") else cost_map.get(str(line.get("item_id", line.get("name", ""))), 0),
+            line.get("cost") if line.get("cost") else cost_map.get(lid, cost_map.get(lnm, 0.0)),
             0.0,
         )
         goods_subtotal += qty * price
@@ -892,14 +914,18 @@ def render_printable_invoice_html(inv_row: pd.Series, items_df: pd.DataFrame, cf
     lines = parse_invoice_items(inv_row.get("items_json", "[]"))
     rows_html = ""
     for idx, line in enumerate(lines, start=1):
-        line_total = safe_float(line.get("qty")) * safe_float(line.get("price"))
+        _pmap_p = get_item_price_map(items_df)
+        _u_price = safe_float(line.get("price"), 0.0)
+        if _u_price <= 0:
+            _u_price = _pmap_p.get(str(line.get("item_id", "")).strip(), _pmap_p.get(str(line.get("name", "")).strip(), 0.0))
+        line_total = safe_float(line.get("qty")) * _u_price
         rows_html += (
             "<tr>"
             f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{idx}</td>'
             f'<td style="padding:8px;border:1px solid #cbd5e1;font-weight:700;">{line.get("name", "")}</td>'
             f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{line.get("unit", "")}</td>'
             f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">{fmt_num(line.get("qty"))}</td>'
-            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{fmt_money(line.get("price"))}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{fmt_money(_u_price)}</td>'
             f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">{fmt_money(line_total)}</td>'
             "</tr>"
         )
@@ -1208,10 +1234,15 @@ def main():
                     for _, r in items_df.iterrows():
                         item_sales_map[str(r.get("name", ""))] = 0.0
                 if not invoices_df.empty:
+                    _pmap = get_item_price_map(items_df)
                     for _, inv in invoices_df.iterrows():
                         for line in parse_invoice_items(inv.get("items_json", "[]")):
                             lname = str(line.get("name", "")).strip()
-                            amt = safe_float(line.get("qty")) * safe_float(line.get("price"))
+                            lid = str(line.get("item_id", "")).strip()
+                            _lp = safe_float(line.get("price"), 0.0)
+                            if _lp <= 0:
+                                _lp = _pmap.get(lid, _pmap.get(lname, 0.0))
+                            amt = safe_float(line.get("qty")) * _lp
                             if lname:
                                 item_sales_map[lname] = item_sales_map.get(lname, 0.0) + amt
                 if item_sales_map:
@@ -1472,7 +1503,10 @@ def main():
                                     "الصنف": row.get("name") or row.get("item_name") or row.get("title") or "صنف",
                                     "الوحدة": row.get("unit") or "وحدة",
                                     "الكمية": fmt_num(row.get("qty") if row.get("qty") is not None else row.get("quantity", 0)),
-                                    "سعر الوحدة": fmt_money(row.get("price") if row.get("price") is not None else row.get("unit_price", 0)),
+                                    "سعر الوحدة": fmt_money(
+                                        (safe_float(row.get("price") if row.get("price") is not None else row.get("unit_price", 0), 0.0))
+                                        or get_item_price_map(items_df).get(str(row.get("item_id", "")).strip(), get_item_price_map(items_df).get(str(row.get("name", "")).strip(), 0.0))
+                                    ),
                                 }
                                 for row in lines
                                 if isinstance(row, dict)
