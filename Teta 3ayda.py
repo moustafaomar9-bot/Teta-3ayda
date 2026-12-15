@@ -878,93 +878,100 @@ def render_printable_invoice_html(inv_row: pd.Series, items_df: pd.DataFrame, cf
     rows_html = ""
     for idx, line in enumerate(lines, start=1):
         line_total = safe_float(line.get("qty")) * safe_float(line.get("price"))
-        rows_html += f"""
-        <tr>
-            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{idx}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;font-weight:700;">{line.get("name", "")}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{line.get("unit", "")}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">{fmt_num(line.get("qty"))}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{fmt_money(line.get("price"))}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">{fmt_money(line_total)}</td>
-        </tr>
-        """
+        rows_html += (
+            "<tr>"
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{idx}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;font-weight:700;">{line.get("name", "")}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{line.get("unit", "")}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">{fmt_num(line.get("qty"))}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">{fmt_money(line.get("price"))}</td>'
+            f'<td style="padding:8px;border:1px solid #cbd5e1;text-align:left;font-weight:700;">{fmt_money(line_total)}</td>'
+            "</tr>"
+        )
 
     status_label = "تحت التحضير" if normalize_order_status(inv_row.get("status")) == "under_prep" else "تم التسليم"
     pay_label = "نقدي (كاش)" if normalize_payment_type(inv_row.get("payment_type")) == "cash" else "آجل (ذمم)"
-    notes_html = f"<div>ملاحظات: <strong>{inv_row.get('notes', '')}</strong></div>" if str(inv_row.get("notes", "")).strip() else ""
+    notes_val = str(inv_row.get("notes", "") or "").strip()
+    notes_html = f"<div>ملاحظات: <strong>{notes_val}</strong></div>" if notes_val else ""
     disc_html = (
-        f"<div style='display:flex;justify-content:space-between;color:#be123c;margin-bottom:6px;'>"
-        f"<span>خصم خاص للعميل:</span><strong>-{fmt_money(m['discount'])}</strong></div>"
+        '<div style="display:flex;justify-content:space-between;color:#be123c;margin-bottom:6px;">'
+        f'<span>خصم خاص للعميل:</span><strong>-{fmt_money(m["discount"])}</strong></div>'
         if m["discount"] > 0
         else ""
     )
 
-    return f"""
-    <div class="printable-sheet">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3a512f;padding-bottom:12px;margin-bottom:16px;">
-            <div>
-                <h2 style="margin:0;color:#293722;font-size:22px;font-weight:800;">{cfg.get("project_name", "البركة للمخللات")}</h2>
-                <div style="font-size:12px;color:#4b5563;margin-top:4px;">{cfg.get("project_address", "")}</div>
-                <div style="font-size:12px;color:#4b5563;">هاتف: {cfg.get("project_phone", "")}</div>
-            </div>
-            <div style="text-align:left;font-size:12px;color:#1f2937;">
-                <span style="background:#e5ece0;color:#293722;padding:4px 10px;border-radius:8px;font-weight:800;display:inline-block;margin-bottom:6px;">فاتورة مبيعات وتوزيع</span>
-                <div>رقم الفاتورة: <strong>{inv_row.get("invoice_no") or inv_row.get("id")}</strong></div>
-                <div>تاريخ الفاتورة: <strong>{fmt_date(inv_row.get("created_date"))}</strong></div>
-                <div>تاريخ التسليم: <strong>{fmt_date(inv_row.get("delivery_date"))}</strong></div>
-                <div>الدفع: <strong>{pay_label}</strong></div>
-            </div>
-        </div>
+    proj_name = cfg.get("project_name", "Teta 3ayda")
+    proj_addr = cfg.get("project_address", "")
+    proj_phone = cfg.get("project_phone", "")
+    inv_no_disp = str(inv_row.get("invoice_no") or inv_row.get("id") or "").lstrip("-")
+    created_disp = fmt_date(inv_row.get("created_date"))
+    delivery_disp = fmt_date(inv_row.get("delivery_date"))
+    cust_name_disp = inv_row.get("customer_name") or "عميل"
+    cust_phone_disp = inv_row.get("customer_phone") or "-"
+    courier_name_disp = inv_row.get("courier_name") or "-"
+    goods_sub_disp = fmt_money(m["goods_subtotal"])
+    cust_deliv_disp = fmt_money(m["cust_delivery"])
+    cust_tot_disp = fmt_money(m["customer_total"])
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:16px;font-size:12px;">
-            <div>
-                <div style="color:#64748b;margin-bottom:3px;">بيانات العميل:</div>
-                <div style="font-weight:800;font-size:14px;color:#111827;">{inv_row.get("customer_name") or "عميل"}</div>
-                <div style="color:#4b5563;">الهاتف: {inv_row.get("customer_phone") or "-"}</div>
-            </div>
-            <div style="border-right:1px solid #e2e8f0;padding-right:12px;">
-                <div style="color:#64748b;margin-bottom:3px;">بيانات التوصيل:</div>
-                <div style="font-weight:800;font-size:14px;color:#111827;">مندوب التوصيل: {inv_row.get("courier_name") or "-"}</div>
-                <div style="color:#4b5563;">حالة الأوردر: <strong>{status_label}</strong></div>
-                {notes_html}
-            </div>
-        </div>
-
-        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px;">
-            <thead>
-                <tr style="background:#3a512f;color:#ffffff;">
-                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">#</th>
-                    <th style="padding:8px;border:1px solid #3a512f;">الصنف</th>
-                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">الوحدة</th>
-                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">الكمية</th>
-                    <th style="padding:8px;border:1px solid #3a512f;text-align:center;">سعر الوحدة</th>
-                    <th style="padding:8px;border:1px solid #3a512f;text-align:left;">الإجمالي</th>
-                </tr>
-            </thead>
-            <tbody>{rows_html}</tbody>
-        </table>
-
-        <div style="display:flex;justify-content:flex-end;">
-            <div style="width:300px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font-size:12px;">
-                <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-                    <span>إجمالي البضاعة قبل الخصم:</span>
-                    <strong>{fmt_money(m["goods_subtotal"])}</strong>
-                </div>
-                {disc_html}
-                <div style="display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;padding-bottom:8px;margin-bottom:8px;">
-                    <span>رسوم التوصيل:</span>
-                    <strong>{fmt_money(m["cust_delivery"])}</strong>
-                </div>
-                <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#293722;">
-                    <span>الإجمالي النهائي المطلوب:</span>
-                    <span>{fmt_money(m["customer_total"])}</span>
-                </div>
-            </div>
-        </div>
-    </div>
-    """
-
-
+    html_chunks = [
+        '<div class="printable-sheet" dir="rtl">',
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3a512f;padding-bottom:12px;margin-bottom:16px;">',
+        "<div>",
+        f'<h2 style="margin:0;color:#293722;font-size:22px;font-weight:800;">{proj_name}</h2>',
+        f'<div style="font-size:12px;color:#4b5563;margin-top:4px;">{proj_addr}</div>',
+        f'<div style="font-size:12px;color:#4b5563;">هاتف: {proj_phone}</div>',
+        "</div>",
+        '<div style="text-align:left;font-size:12px;color:#1f2937;">',
+        '<span style="background:#e5ece0;color:#293722;padding:4px 10px;border-radius:8px;font-weight:800;display:inline-block;margin-bottom:6px;">فاتورة مبيعات وتوزيع</span>',
+        f"<div>رقم الفاتورة: <strong>{inv_no_disp}</strong></div>",
+        f"<div>تاريخ الفاتورة: <strong>{created_disp}</strong></div>",
+        f"<div>تاريخ التسليم: <strong>{delivery_disp}</strong></div>",
+        f"<div>الدفع: <strong>{pay_label}</strong></div>",
+        "</div>",
+        "</div>",
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:16px;font-size:12px;">',
+        "<div>",
+        '<div style="color:#64748b;margin-bottom:3px;">بيانات العميل:</div>',
+        f'<div style="font-weight:800;font-size:14px;color:#111827;">{cust_name_disp}</div>',
+        f'<div style="color:#4b5563;">الهاتف: {cust_phone_disp}</div>',
+        "</div>",
+        '<div style="border-right:1px solid #e2e8f0;padding-right:12px;">',
+        '<div style="color:#64748b;margin-bottom:3px;">بيانات التوصيل:</div>',
+        f'<div style="font-weight:800;font-size:14px;color:#111827;">مندوب التوصيل: {courier_name_disp}</div>',
+        f'<div style="color:#4b5563;">حالة الأوردر: <strong>{status_label}</strong></div>',
+        notes_html,
+        "</div>",
+        "</div>",
+        '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px;">',
+        "<thead>",
+        '<tr style="background:#3a512f;color:#ffffff;">',
+        '<th style="padding:8px;border:1px solid #3a512f;text-align:center;">#</th>',
+        '<th style="padding:8px;border:1px solid #3a512f;">الصنف</th>',
+        '<th style="padding:8px;border:1px solid #3a512f;text-align:center;">الوحدة</th>',
+        '<th style="padding:8px;border:1px solid #3a512f;text-align:center;">الكمية</th>',
+        '<th style="padding:8px;border:1px solid #3a512f;text-align:center;">سعر الوحدة</th>',
+        '<th style="padding:8px;border:1px solid #3a512f;text-align:left;">الإجمالي</th>',
+        "</tr>",
+        "</thead>",
+        f"<tbody>{rows_html}</tbody>",
+        "</table>",
+        '<div style="display:flex;justify-content:flex-end;">',
+        '<div style="width:300px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font-size:12px;">',
+        '<div style="display:flex;justify-content:space-between;margin-bottom:6px;">',
+        f"<span>إجمالي البضاعة قبل الخصم:</span><strong>{goods_sub_disp}</strong>",
+        "</div>",
+        disc_html,
+        '<div style="display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;padding-bottom:8px;margin-bottom:8px;">',
+        f"<span>رسوم التوصيل:</span><strong>{cust_deliv_disp}</strong>",
+        "</div>",
+        '<div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#293722;">',
+        f"<span>الإجمالي النهائي المطلوب:</span><span>{cust_tot_disp}</span>",
+        "</div>",
+        "</div>",
+        "</div>",
+        "</div>",
+    ]
+    return "".join(html_chunks)
 def main():
     data = cached_load_data()
     cfg = get_settings_map(data.get("settings", pd.DataFrame()))
