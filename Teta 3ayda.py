@@ -1115,20 +1115,25 @@ def main():
             credit_sales_total = 0.0
             total_discounts = 0.0
 
-            if not invoices_df.empty:
-                for _, r in invoices_df.iterrows():
+            dash_scope = st.radio(
+                "نطاق احتساب لوحة القيادة",
+                options=["all", "delivered"],
+                format_func=lambda x: "كل الفواتير المسجلة (مطابق لملخص الـ HTML)" if x == "all" else "الفواتير المُسلّمة فقط (delivered)",
+                horizontal=True,
+                key="dash_scope_radio",
+            )
+            calc_inv_df = invoices_df if dash_scope == "all" else delivered_inv
+
+            if not calc_inv_df.empty:
+                for _, r in calc_inv_df.iterrows():
                     m = compute_invoice_metrics(r, items_df)
                     total_discounts += m["discount"]
-                    if normalize_payment_type(r.get("payment_type")) == "credit":
-                        credit_sales_total += m["customer_total"]
-
-            if not delivered_inv.empty:
-                for _, r in delivered_inv.iterrows():
-                    m = compute_invoice_metrics(r, items_df)
                     partner_goods_total += m["net_goods_for_partner"]
                     delivery_rev_total += m["cust_delivery"]
                     courier_fee_total += m["courier_fee"]
                     delivery_profit_total += m["delivery_profit"]
+                    if normalize_payment_type(r.get("payment_type")) == "credit":
+                        credit_sales_total += m["customer_total"]
 
             partner_paid = (
                 settlements_df[settlements_df["type"] == "partner"]["amount"].apply(safe_float).sum()
