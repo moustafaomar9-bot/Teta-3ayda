@@ -212,7 +212,9 @@ def fmt_date(val: str) -> str:
 
 def normalize_order_status(raw_status) -> str:
     s = str(raw_status or "").strip().lower()
-    if s in ("under_prep", "preparing", "prep", "تحت التحضير", "تحت التجهيز"):
+    if s in ("cancelled", "canceled", "returned", "void", "ملغي", "ملغى", "مرتجع"):
+        return "cancelled"
+    if s in ("under_prep", "preparing", "prep", "pending", "تحت التحضير", "تحت التجهيز", "معلق"):
         return "under_prep"
     return "delivered"
 
@@ -791,12 +793,14 @@ def import_legacy_json(legacy_obj, data: dict) -> dict:
 
     raw_invoices = legacy_obj.get("invoices") if isinstance(legacy_obj.get("invoices"), list) else []
     existing_inv_ids = set(invoices_df["id"].astype(str))
+    existing_inv_nos = {str(x).strip().lstrip("-") for x in invoices_df["invoice_no"].astype(str) if str(x).strip()}
 
     for idx_inv, inv in enumerate(raw_invoices, start=1):
         if not isinstance(inv, dict):
             continue
         inv_id = str(inv.get("id") or f"INV-{1000 + len(invoices_df) + idx_inv}").strip()
-        if inv_id in existing_inv_ids:
+        inv_no_chk = str(inv.get("invoiceNo") or inv.get("invoice_no") or "").strip().lstrip("-")
+        if inv_id in existing_inv_ids or (inv_no_chk and inv_no_chk in existing_inv_nos):
             continue
 
         status_val = normalize_order_status(inv.get("orderStatus") or inv.get("status"))
@@ -1714,6 +1718,31 @@ def main():
                     "</table></div>",
                 ])
                 st.markdown(stock_table_html, unsafe_allow_html=True)
+
+                with st.expander("🔍 كشف الفواتير المحتسبة في «المباع (الصادر)» لمراجعة أي فرق"):
+                    audit_rows = []
+                    if not invoices_df.empty:
+                        for _, _inv in invoices_df.iterrows():
+                            _st = normalize_order_status(_inv.get("status"))
+                            _counted = (_st == "delivered") if sold_scope == "delivered" else (_st != "cancelled")
+                            _lns = parse_invoice_items(_inv.get("items_json", "[]"))
+                            _items_txt = " ، ".join(
+                                f"{ln.get('name', '')} ({fmt_num(ln.get('qty', 0))})"
+                                for ln in _lns
+                                if safe_float(ln.get("qty"), 0.0) > 0
+                            )
+                            audit_rows.append({
+                                "رقم الفاتورة": str(_inv.get("invoice_no") or _inv.get("id") or ""),
+                                "العميل": str(_inv.get("customer_name") or ""),
+                                "التاريخ": fmt_date(str(_inv.get("delivery_date") or _inv.get("created_date") or "")),
+                                "الحالة": "تم التسليم" if _st == "delivered" else ("تحت التحضير" if _st == "under_prep" else "ملغي"),
+                                "محتسبة في المباع؟": "✅ نعم" if _counted else "❌ لا",
+                                "الأصناف والكميات": _items_txt,
+                            })
+                    if audit_rows:
+                        st.dataframe(pd.DataFrame(audit_rows), use_container_width=True, hide_index=True)
+                    else:
+                        st.info("لا توجد فواتير مسجلة.")
 
                 if role in ("admin", "staff"):
                     with st.expander("✏️ تعديل إجمالي الوارد أو سعر صنف قائم"):
