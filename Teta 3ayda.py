@@ -1195,11 +1195,29 @@ def main():
                             if lname:
                                 item_sales_map[lname] = item_sales_map.get(lname, 0.0) + amt
                 if item_sales_map:
-                    chart_df = pd.DataFrame({
-                        "الصنف": list(item_sales_map.keys()),
-                        "قيمة المبيعات": list(item_sales_map.values()),
-                    }).set_index("الصنف")
-                    st.bar_chart(chart_df, height=260)
+                    sorted_items = sorted(item_sales_map.items(), key=lambda kv: kv[1], reverse=True)
+                    max_val = max((v for _, v in sorted_items), default=0.0)
+                    bars_html = ""
+                    for s_name, s_val in sorted_items:
+                        pct = (s_val / max_val * 100.0) if max_val > 0 else 0.0
+                        bars_html += (
+                            '<div style="margin-bottom:10px;">'
+                            '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">'
+                            f'<span style="font-weight:700;color:#111827;">{s_name}</span>'
+                            f'<span style="font-weight:800;color:#2563eb;">{fmt_money(s_val)}</span>'
+                            "</div>"
+                            '<div style="background:#e5e7eb;border-radius:999px;height:12px;overflow:hidden;width:100%;">'
+                            f'<div style="background:linear-gradient(90deg,#2563eb,#1d4ed8);width:{pct:.1f}%;height:100%;border-radius:999px;"></div>'
+                            "</div></div>"
+                        )
+                    st.markdown(
+                        "".join([
+                            '<div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;padding:14px 16px;box-shadow:0 1px 4px rgba(0,0,0,0.04);" dir="rtl">',
+                            bars_html,
+                            "</div>",
+                        ]),
+                        unsafe_allow_html=True,
+                    )
                 else:
                     st.info("لا توجد بيانات مبيعات كافية لرسم المخطط.")
 
