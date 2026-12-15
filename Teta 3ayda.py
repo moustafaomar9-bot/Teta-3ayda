@@ -1487,12 +1487,116 @@ def main():
                     st.success("تم تحديث المخزون بنجاح.")
                     st.rerun()
 
-            only_low = st.checkbox("عرض النواقص والأصناف المنتهية فقط")
-            view_df = items_df.copy()
-            if only_low and not view_df.empty:
-                view_df = view_df[view_df["stock"].apply(safe_float) <= view_df["min_stock"].apply(safe_float)]
-            st.dataframe(view_df, use_container_width=True, hide_index=True)
+            # حساب المباع (الصادر) لكل صنف من الفواتير
+            sold_by_item_id = {}
+            sold_by_item_name = {}
+            if not invoices_df.empty:
+                for _, inv in invoices_df.iterrows():
+                    for line in parse_invoice_items(inv.get("items_json", "[]")):
+                        q = safe_float(line.get("qty"), 0.0)
+                        lid = str(line.get("item_id", "") or "").strip()
+                        lname = str(line.get("name", "") or "").strip()
+                        if lid:
+                            sold_by_item_id[lid] = sold_by_item_id.get(lid, 0.0) + q
+                        if lname:
+                            sold_by_item_name[lname] = sold_by_item_name.get(lname, 0.0) + q
 
+            st.markdown("#### جدول أرصدة الأصناف الحالية")
+            filter_mode = st.selectbox(
+                "تصفية الأصناف",
+                options=["all", "low", "available"],
+                format_func=lambda x: {
+                    "all": "عرض كل الأصناف",
+                    "low": "عرض النواقص فقط",
+                    "available": "عرض المتوفر فقط",
+                }[x],
+                label_visibility="collapsed",
+            )
+
+            if items_df.empty:
+                st.info("لا توجد أصناف مسجلة في المخزون حالياً.")
+            else:
+                table_rows_html = ""
+                for idx_it, r in items_df.iterrows():
+                    iid = str(r.get("id", "") or "").strip()
+                    iname = str(r.get("name", "") or "").strip()
+                    iunit = str(r.get("unit", "برطمان") or "برطمان").strip()
+                    partner_unit_cost = safe_float(r.get("cost"), 0.0)
+                    rem_stock = max(0.0, safe_float(r.get("stock"), 0.0))
+                    min_st = safe_float(r.get("min_stock"), 5.0)
+                    sold_qty = sold_by_item_id.get(iid, sold_by_item_name.get(iname, 0.0))
+                    total_in = rem_stock + sold_qty
+                    is_low = rem_stock <= min_st
+
+                    if filter_mode == "low" and not is_low:
+                        continue
+                    if filter_mode == "available" and is_low:
+                        continue
+
+                    rem_val = rem_stock * partner_unit_cost
+                    if is_low:
+                        status_badge = (
+                            '<span style="background:#fef3c7;color:#b45309;border:1px solid #fde68a;'
+                            'padding:3px 12px;border-radius:999px;font-weight:700;font-size:12px;">ناقص</span>'
+                        )
+                        stock_pill = (
+                            f'<span style="background:#fef3c7;color:#b45309;font-weight:800;'
+                            f'padding:3px 10px;border-radius:8px;display:inline-block;">{fmt_num(rem_stock)}</span>'
+                        )
+                    else:
+                        status_badge = (
+                            '<span style="background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;'
+                            'padding:3px 12px;border-radius:999px;font-weight:700;font-size:12px;">متوفر</span>'
+                        )
+                        stock_pill = (
+                            f'<span style="background:#dcfce7;color:#15803d;font-weight:800;'
+                            f'padding:3px 10px;border-radius:8px;display:inline-block;">{fmt_num(rem_stock)}</span>'
+                        )
+
+                    row_bg = "#f9fafb" if int(idx_it) % 2 == 1 else "#ffffff"
+                    table_rows_html += (
+                        f'<tr style="background:{row_bg};border-bottom:1px solid #e5e7eb;">'
+                        f'<td style="padding:11px 12px;font-weight:700;color:#111827;">{iname}</td>'
+                        f'<td style="padding:11px 12px;color:#4b5563;">{iunit}</td>'
+                        f'<td style="padding:11px 12px;font-weight:700;color:#1f2937;">{fmt_money(partner_unit_cost)}</td>'
+                        f'<td style="padding:11px 12px;color:#1f2937;">{fmt_num(total_in)}</td>'
+                        f'<td style="padding:11px 12px;color:#2563eb;font-weight:700;">{fmt_num(sold_qty)}</td>'
+                        f'<td style="padding:11px 12px;">{stock_pill}</td>'
+                        f'<td style="padding:11px 12px;">{status_badge}</td>'
+                        f'<td style="padding:11px 12px;font-weight:700;color:#111827;">{fmt_money(rem_val)}</td>'
+                        "</tr>"
+                    )
+
+                stock_table_html = "".join([
+                    '<div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;overflow-x:auto;margin-top:10px;box-shadow:0 1px 4px rgba(0,0,0,0.04);" dir="rtl">',
+                    '<table style="width:100%;border-collapse:collapse;font-size:13px;">',
+                    '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e5e7eb;color:#475569;font-size:12px;">',
+                    '<th style="padding:11px 12px;">اسم الصنف</th>',
+                    '<th style="padding:11px 12px;">الوحدة</th>',
+                    '<th style="padding:11px 12px;">سعر البضاعة (للشريك)</th>',
+                    '<th style="padding:11px 12px;">إجمالي الوارد</th>',
+                    '<th style="padding:11px 12px;">المباع (الصادر)</th>',
+                    '<th style="padding:11px 12px;">المتبقي الفعلي</th>',
+                    '<th style="padding:11px 12px;">الحالة</th>',
+                    '<th style="padding:11px 12px;">قيمة المتبقي بالمخزن</th>',
+                    "</tr></thead>",
+                    f"<tbody>{table_rows_html}</tbody>",
+                    "</table></div>",
+                ])
+                st.markdown(stock_table_html, unsafe_allow_html=True)
+
+                if role == "admin":
+                    with st.expander("🗑️ حذف صنف من المخزون"):
+                        del_map = {
+                            str(r["id"]): f"{r['name']} ({r['unit']}) — رصيد: {fmt_num(r['stock'])}"
+                            for _, r in items_df.iterrows()
+                        }
+                        del_iid = st.selectbox("اختر الصنف المراد حذفه", options=list(del_map.keys()), format_func=lambda x: del_map.get(x, ""))
+                        if st.button("تأكيد حذف الصنف", key="confirm_delete_stock_item"):
+                            cleaned_items = items_df[items_df["id"].astype(str) != str(del_iid)]
+                            save_table("items", cleaned_items)
+                            st.success("تم حذف الصنف من المخزون.")
+                            st.rerun()
     # ---------------------------------------------------------
     # 5. تصفية المناديب والشريك (Admin)
     # ---------------------------------------------------------
