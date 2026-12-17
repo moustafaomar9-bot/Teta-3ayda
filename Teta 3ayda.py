@@ -52,7 +52,7 @@ SHEETS_SCHEMA = {
         "status",
         "notes",
     ],
-    "users": ["username", "password", "name", "role", "courier_id"],
+    "users": ["username", "password", "name", "role", "courier_id", "dashboard_kpis"],
     "settings": ["key", "value"],
 }
 
@@ -547,6 +547,111 @@ def inject_custom_css():
                 color: #111827;
             }
 
+
+            .kpi-grid-dynamic {
+                display: grid;
+                gap: 14px;
+                margin: 10px 0 16px 0;
+            }
+            .kpi-grid-dynamic .kpi-card {
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+            .erp-table-wrap {
+                max-width: 100%;
+                -webkit-overflow-scrolling: touch;
+                overscroll-behavior-x: contain;
+            }
+            table.erp-table {
+                min-width: 620px;
+            }
+            @media (max-width: 900px) {
+                .main .block-container {
+                    padding-left: 1rem !important;
+                    padding-right: 1rem !important;
+                }
+                .kpi-grid-dynamic {
+                    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                }
+                .finance-banner {
+                    align-items: stretch;
+                    flex-direction: column;
+                }
+                .finance-banner-boxes {
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    width: 100%;
+                }
+            }
+            @media (max-width: 640px) {
+                .main .block-container {
+                    padding-top: 0.65rem !important;
+                    padding-left: 0.65rem !important;
+                    padding-right: 0.65rem !important;
+                    padding-bottom: 1.5rem !important;
+                }
+                .erp-topbar {
+                    padding: 12px !important;
+                    border-radius: 12px !important;
+                }
+                .erp-topbar-title {
+                    font-size: 17px !important;
+                    line-height: 1.5 !important;
+                }
+                .erp-topbar-sub {
+                    font-size: 11px !important;
+                    line-height: 1.8 !important;
+                }
+                .kpi-grid-4, .kpi-grid-5, .kpi-grid-dynamic {
+                    grid-template-columns: 1fr !important;
+                    gap: 9px !important;
+                }
+                .kpi-card {
+                    padding: 13px !important;
+                    border-radius: 13px !important;
+                }
+                .kpi-val {
+                    font-size: 21px !important;
+                }
+                .kpi-sub {
+                    flex-wrap: wrap;
+                    justify-content: flex-start;
+                    line-height: 1.8;
+                }
+                .finance-banner {
+                    padding: 14px !important;
+                    gap: 12px !important;
+                }
+                .finance-banner-boxes {
+                    grid-template-columns: 1fr !important;
+                }
+                .finance-mini-box {
+                    padding: 10px !important;
+                }
+                .section-card {
+                    padding: 13px !important;
+                }
+                [data-testid="stHorizontalBlock"] {
+                    flex-wrap: wrap !important;
+                    gap: 0.6rem !important;
+                }
+                [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+                    min-width: min(100%, 220px) !important;
+                    flex: 1 1 100% !important;
+                }
+                [data-testid="stDataFrame"], [data-testid="stTable"] {
+                    max-width: 100% !important;
+                    overflow-x: auto !important;
+                }
+                .stButton button, .stDownloadButton button,
+                .stFormSubmitButton button {
+                    min-height: 42px !important;
+                    white-space: normal !important;
+                }
+                input, textarea {
+                    font-size: 16px !important;
+                }
+            }
+
             @media print {
                 [data-testid="stSidebar"],
                 header[data-testid="stHeader"],
@@ -952,6 +1057,7 @@ def sheets_to_app_data(raw: dict) -> dict:
                     "name": str(r.get("name") or uname).strip(),
                     "role": str(r.get("role") or "staff").strip(),
                     "courier_id": str(r.get("courier_id") or "").strip(),
+                    "dashboard_kpis": str(r.get("dashboard_kpis") or "").strip(),
                 })
 
     return {
@@ -1125,6 +1231,7 @@ def save_users_only(users: list):
             "name": u["name"],
             "role": u["role"],
             "courier_id": u.get("courier_id", ""),
+            "dashboard_kpis": u.get("dashboard_kpis", ""),
         })
     save_table_to_sheets("users", pd.DataFrame(rows, columns=SHEETS_SCHEMA["users"]))
 
@@ -2707,12 +2814,51 @@ def load_invoice_into_pos(inv: dict, data: dict):
 # =========================================================
 # 9. الشاشات (Views)
 # =========================================================
-def render_dashboard_view(data: dict):
+def render_dashboard_view(data: dict, user: dict):
     stats = get_financial_summary(data)
 
-    st.markdown(
-        f"""
-        <div class="kpi-grid-4">
+    # تفضيلات مؤشرات لوحة القيادة محفوظة لكل مستخدم داخل Google Sheets.
+    kpi_options = {
+        "net_goods": "صافي مبيعات البضاعة للشريك",
+        "stock_value": "قيمة المخزون المتبقي",
+        "delivery": "إيراد التوصيل وأجور المناديب",
+        "delivery_profit": "صافي ربح التوصيل",
+        "finance_banner": "ملخص الفصل المالي",
+    }
+    current_user = next(
+        (u for u in data.get("users", []) if u.get("username") == user.get("username")),
+        user,
+    )
+    saved_kpis = str(current_user.get("dashboard_kpis") or "").strip()
+    if saved_kpis == "__NONE__":
+        default_kpis = []
+    elif saved_kpis:
+        default_kpis = [k for k in saved_kpis.split("|") if k in kpi_options]
+    else:
+        default_kpis = list(kpi_options.keys())
+
+    st.markdown("#### ⚙️ تخصيص لوحة القيادة")
+    selected_kpis = st.multiselect(
+        "اختر المؤشرات التي تريد ظهورها في لوحة القيادة",
+        options=list(kpi_options.keys()),
+        default=default_kpis,
+        format_func=lambda key: kpi_options[key],
+        key=f"dashboard_kpis_select_{user.get('username', 'user')}",
+        help="اختياراتك تُحفظ لحسابك فقط ولا تؤثر على بقية المستخدمين.",
+    )
+    pref_col1, pref_col2 = st.columns([1, 4])
+    with pref_col1:
+        if st.button("💾 حفظ عرضي", key="save_dashboard_kpis", type="primary", use_container_width=True):
+            current_user["dashboard_kpis"] = "|".join(selected_kpis) if selected_kpis else "__NONE__"
+            save_users_only(data.get("users", []))
+            st.session_state["auth_user"] = dict(current_user)
+            st.toast("تم حفظ تفضيلات لوحة القيادة لهذا المستخدم.", icon="✅")
+            st.rerun()
+    with pref_col2:
+        st.caption("يمكنك إخفاء كل المؤشرات أو اختيار مؤشر واحد أو أكثر. لن تتغير البيانات أو الحسابات.")
+
+    kpi_cards = {
+        "net_goods": f"""
             <div class="kpi-card kpi-amber">
                 <div class="kpi-top">
                     <span class="kpi-label">صافي مبيعات البضاعة (للشريك)</span>
@@ -2724,7 +2870,8 @@ def render_dashboard_view(data: dict):
                     <span style="color:#9ca3af;">خصومات: {fmt_money(stats['totalDiscounts'])}</span>
                 </div>
             </div>
-
+        """,
+        "stock_value": f"""
             <div class="kpi-card">
                 <div class="kpi-top">
                     <span class="kpi-label">قيمة المخزون المتبقي (بضاعة الشريك)</span>
@@ -2736,7 +2883,8 @@ def render_dashboard_view(data: dict):
                     <span>الفواتير: <strong style="color:#3a512f;">{len(data['invoices'])}</strong></span>
                 </div>
             </div>
-
+        """,
+        "delivery": f"""
             <div class="kpi-card kpi-blue">
                 <div class="kpi-top">
                     <span class="kpi-label">إيراد التوصيل وأجور المناديب</span>
@@ -2747,7 +2895,8 @@ def render_dashboard_view(data: dict):
                     <span>أجور المناديب (للمُسلم): <strong style="color:#dc2626;">{fmt_money(stats['totalCourierWages'])}</strong></span>
                 </div>
             </div>
-
+        """,
+        "delivery_profit": f"""
             <div class="kpi-card kpi-emerald">
                 <div class="kpi-top">
                     <span class="kpi-label">صافي ربحك (هامش التوصيل)</span>
@@ -2758,36 +2907,52 @@ def render_dashboard_view(data: dict):
                     <span>رسوم توصيل العملاء - أجور المناديب</span>
                 </div>
             </div>
-        </div>
-
-        <div class="finance-banner">
-            <div>
-                <div style="font-weight:800;color:#e2b056;font-size:15px;display:flex;align-items:center;gap:8px;">
-                    <i class="fa-solid fa-shield-halved"></i>
-                    <span>ملخص الفصل المالي (البضاعة للشريك والتوصيل لك)</span>
-                </div>
-                <div style="font-size:12px;color:#e5ece0;margin-top:4px;">
-                    100% من صافي قيمة البضاعة المباعة (بعد خصم العميل) تذهب للشريك، وربحك الصافي هو الفرق بين رسوم توصيل العميل وأجرة المندوب.
-                </div>
-            </div>
-            <div class="finance-banner-boxes">
-                <div class="finance-mini-box">
-                    <div style="font-size:11px;color:#ccd9c3;">حق الشريك (بضاعة مباعة)</div>
-                    <div style="font-weight:800;color:#eccb88;font-size:14px;">{fmt_money(stats["partnerTotalEarned"])}</div>
-                </div>
-                <div class="finance-mini-box">
-                    <div style="font-size:11px;color:#ccd9c3;">ربحك الصافي (التوصيل)</div>
-                    <div style="font-weight:800;color:#34d399;font-size:14px;">{fmt_money(stats["totalOwnerDeliveryProfit"])}</div>
-                </div>
-                <div class="finance-mini-box">
-                    <div style="font-size:11px;color:#ccd9c3;">عهدة المناديب (المُسلم)</div>
-                    <div style="font-weight:800;color:#7dd3fc;font-size:14px;">{fmt_money(stats["totalCourierCustodyRemaining"])}</div>
-                </div>
-            </div>
-        </div>
         """,
-        unsafe_allow_html=True,
-    )
+    }
+
+    visible_cards = [kpi_cards[key] for key in selected_kpis if key in kpi_cards]
+    if visible_cards:
+        grid_cols = min(4, len(visible_cards))
+        st.markdown(
+            f'<div class="kpi-grid-dynamic" style="grid-template-columns:repeat({grid_cols},minmax(0,1fr));">'
+            + "".join(visible_cards)
+            + '</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.info("لم تختر أي مؤشرات للعرض. استخدم القائمة أعلاه لاختيار المؤشرات.")
+
+    if "finance_banner" in selected_kpis:
+        st.markdown(
+            f"""
+            <div class="finance-banner">
+                <div>
+                    <div style="font-weight:800;color:#e2b056;font-size:15px;display:flex;align-items:center;gap:8px;">
+                        <i class="fa-solid fa-shield-halved"></i>
+                        <span>ملخص الفصل المالي (البضاعة للشريك والتوصيل لك)</span>
+                    </div>
+                    <div style="font-size:12px;color:#e5ece0;margin-top:4px;">
+                        100% من صافي قيمة البضاعة المباعة (بعد خصم العميل) تذهب للشريك، وربحك الصافي هو الفرق بين رسوم توصيل العميل وأجرة المندوب.
+                    </div>
+                </div>
+                <div class="finance-banner-boxes">
+                    <div class="finance-mini-box">
+                        <div style="font-size:11px;color:#ccd9c3;">حق الشريك (بضاعة مباعة)</div>
+                        <div style="font-weight:800;color:#eccb88;font-size:14px;">{fmt_money(stats["partnerTotalEarned"])}</div>
+                    </div>
+                    <div class="finance-mini-box">
+                        <div style="font-size:11px;color:#ccd9c3;">ربحك الصافي (التوصيل)</div>
+                        <div style="font-weight:800;color:#34d399;font-size:14px;">{fmt_money(stats["totalOwnerDeliveryProfit"])}</div>
+                    </div>
+                    <div class="finance-mini-box">
+                        <div style="font-size:11px;color:#ccd9c3;">عهدة المناديب (المُسلم)</div>
+                        <div style="font-weight:800;color:#7dd3fc;font-size:14px;">{fmt_money(stats["totalCourierCustodyRemaining"])}</div>
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     ch_col, low_col = st.columns([2, 1])
     with ch_col:
@@ -4133,6 +4298,7 @@ def render_settings_view(data: dict, current_user: dict):
                         "name": new_n.strip() or uname_clean,
                         "role": new_r,
                         "courier_id": linked_cid,
+                        "dashboard_kpis": "",
                     })
                     save_users_only(data["users"])
                     flash_toast("تم إضافة المستخدم بنجاح")
@@ -4436,7 +4602,7 @@ def main():
                     dialog_supply_voucher(data)
 
     if active_nav == "dashboard":
-        render_dashboard_view(data)
+        render_dashboard_view(data, user)
     elif active_nav == "pos":
         render_pos_view(data)
     elif active_nav == "invoices":
