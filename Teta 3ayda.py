@@ -1,6 +1,7 @@
 import html
 import json
 import uuid
+import textwrap
 from datetime import date, datetime, timedelta
 
 import gspread
@@ -2817,45 +2818,21 @@ def load_invoice_into_pos(inv: dict, data: dict):
 def render_dashboard_view(data: dict, user: dict):
     stats = get_financial_summary(data)
 
-    # تفضيلات مؤشرات لوحة القيادة محفوظة لكل مستخدم داخل Google Sheets.
-    kpi_options = {
-        "net_goods": "صافي مبيعات البضاعة للشريك",
-        "stock_value": "قيمة المخزون المتبقي",
-        "delivery": "إيراد التوصيل وأجور المناديب",
-        "delivery_profit": "صافي ربح التوصيل",
-        "finance_banner": "ملخص الفصل المالي",
-    }
+    # صلاحيات العرض يحددها الأدمن من شاشة الإعدادات فقط.
     current_user = next(
         (u for u in data.get("users", []) if u.get("username") == user.get("username")),
         user,
     )
     saved_kpis = str(current_user.get("dashboard_kpis") or "").strip()
     if saved_kpis == "__NONE__":
-        default_kpis = []
+        visible_kpi_keys = []
     elif saved_kpis:
-        default_kpis = [k for k in saved_kpis.split("|") if k in kpi_options]
+        visible_kpi_keys = [k for k in saved_kpis.split("|") if k in {
+            "net_goods", "stock_value", "delivery", "delivery_profit", "finance_banner"
+        }]
     else:
-        default_kpis = list(kpi_options.keys())
-
-    st.markdown("#### ⚙️ تخصيص لوحة القيادة")
-    selected_kpis = st.multiselect(
-        "اختر المؤشرات التي تريد ظهورها في لوحة القيادة",
-        options=list(kpi_options.keys()),
-        default=default_kpis,
-        format_func=lambda key: kpi_options[key],
-        key=f"dashboard_kpis_select_{user.get('username', 'user')}",
-        help="اختياراتك تُحفظ لحسابك فقط ولا تؤثر على بقية المستخدمين.",
-    )
-    pref_col1, pref_col2 = st.columns([1, 4])
-    with pref_col1:
-        if st.button("💾 حفظ عرضي", key="save_dashboard_kpis", type="primary", use_container_width=True):
-            current_user["dashboard_kpis"] = "|".join(selected_kpis) if selected_kpis else "__NONE__"
-            save_users_only(data.get("users", []))
-            st.session_state["auth_user"] = dict(current_user)
-            st.toast("تم حفظ تفضيلات لوحة القيادة لهذا المستخدم.", icon="✅")
-            st.rerun()
-    with pref_col2:
-        st.caption("يمكنك إخفاء كل المؤشرات أو اختيار مؤشر واحد أو أكثر. لن تتغير البيانات أو الحسابات.")
+        # الحسابات القديمة التي لم يحدد لها الأدمن صلاحيات بعد تحتفظ بالعرض الكامل.
+        visible_kpi_keys = ["net_goods", "stock_value", "delivery", "delivery_profit", "finance_banner"]
 
     kpi_cards = {
         "net_goods": f"""
@@ -2910,21 +2887,20 @@ def render_dashboard_view(data: dict, user: dict):
         """,
     }
 
-    visible_cards = [kpi_cards[key] for key in selected_kpis if key in kpi_cards]
+    kpi_cards = {key: textwrap.dedent(value).strip() for key, value in kpi_cards.items()}
+    visible_cards = [kpi_cards[key] for key in visible_kpi_keys if key in kpi_cards]
     if visible_cards:
         grid_cols = min(4, len(visible_cards))
-        st.markdown(
+        cards_html = (
             f'<div class="kpi-grid-dynamic" style="grid-template-columns:repeat({grid_cols},minmax(0,1fr));">'
             + "".join(visible_cards)
-            + '</div>',
-            unsafe_allow_html=True,
+            + "</div>"
         )
-    else:
-        st.info("لم تختر أي مؤشرات للعرض. استخدم القائمة أعلاه لاختيار المؤشرات.")
+        st.markdown(cards_html, unsafe_allow_html=True)
 
-    if "finance_banner" in selected_kpis:
+    if "finance_banner" in visible_kpi_keys:
         st.markdown(
-            f"""
+            textwrap.dedent(f"""
             <div class="finance-banner">
                 <div>
                     <div style="font-weight:800;color:#e2b056;font-size:15px;display:flex;align-items:center;gap:8px;">
@@ -2950,7 +2926,7 @@ def render_dashboard_view(data: dict, user: dict):
                     </div>
                 </div>
             </div>
-            """,
+            """),
             unsafe_allow_html=True,
         )
 
@@ -4298,7 +4274,7 @@ def render_settings_view(data: dict, current_user: dict):
                         "name": new_n.strip() or uname_clean,
                         "role": new_r,
                         "courier_id": linked_cid,
-                        "dashboard_kpis": "",
+                        "dashboard_kpis": "__NONE__",
                     })
                     save_users_only(data["users"])
                     flash_toast("تم إضافة المستخدم بنجاح")
@@ -4327,6 +4303,44 @@ def render_settings_view(data: dict, current_user: dict):
                         if b2.button("🗑️", key=f"usr_rm_{u['username']}", help="حذف المستخدم", use_container_width=True):
                             dialog_confirm_action(data, f"حذف المستخدم ({u['username']}) نهائياً؟", "delete_user", {"username": u["username"]})
                 st.markdown('<div class="row-divider"></div>', unsafe_allow_html=True)
+
+        # الأدمن وحده يحدد المؤشرات المسموح لكل مستخدم برؤيتها.
+        st.markdown("#### 🔐 تحديد مؤشرات لوحة القيادة لكل مستخدم")
+        if data["users"]:
+            usernames = [u["username"] for u in data["users"]]
+            target_username = st.selectbox(
+                "اختر المستخدم",
+                options=usernames,
+                format_func=lambda x: next((f"{u.get('name', x)} ({x})" for u in data["users"] if u["username"] == x), x),
+                key="admin_dashboard_target_user",
+            )
+            target_user = next(u for u in data["users"] if u["username"] == target_username)
+            dashboard_options = {
+                "net_goods": "صافي مبيعات البضاعة للشريك",
+                "stock_value": "قيمة المخزون المتبقي",
+                "delivery": "إيراد التوصيل وأجور المناديب",
+                "delivery_profit": "صافي ربح التوصيل",
+                "finance_banner": "ملخص الفصل المالي",
+            }
+            stored = str(target_user.get("dashboard_kpis") or "").strip()
+            default_for_admin = (
+                [] if stored == "__NONE__" else
+                [x for x in stored.split("|") if x in dashboard_options] if stored else
+                list(dashboard_options.keys())
+            )
+            allowed = st.multiselect(
+                "حدد ما يظهر لهذا المستخدم",
+                options=list(dashboard_options.keys()),
+                default=default_for_admin,
+                format_func=lambda x: dashboard_options[x],
+                key=f"admin_kpis_{target_username}",
+            )
+            if st.button("💾 حفظ صلاحيات لوحة القيادة", key="admin_save_dashboard_kpis", type="primary", use_container_width=True):
+                target_user["dashboard_kpis"] = "|".join(allowed) if allowed else "__NONE__"
+                save_users_only(data["users"])
+                st.success(f"تم حفظ مؤشرات العرض للمستخدم {target_username}.")
+                st.rerun()
+            st.caption("المستخدم لا يستطيع تعديل هذه الاختيارات؛ تغييرها متاح للإدارة فقط.")
 
 
 def render_courier_portal_view(data: dict, user: dict):
